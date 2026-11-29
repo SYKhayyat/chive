@@ -126,7 +126,11 @@ fn a_declared_recipe_is_resolved_where_the_declaration_is_loaded_and_refused_whe
 
     let fresh = Env::new("decl_restore_without");
     let archive = env.catalog_file();
-    let plan = fresh.restore_exits(3, archive.to_str().unwrap(), &["--dry-run"]);
+    let plan = fresh.restore_exits(
+        3,
+        archive.to_str().unwrap(),
+        &["--run-commands", "--dry-run"],
+    );
     assert!(
         plan.contains("from-dotfiles: no recipe named `from-dotfiles` in this machine's library"),
         "{plan}"
@@ -135,7 +139,11 @@ fn a_declared_recipe_is_resolved_where_the_declaration_is_loaded_and_refused_whe
     // The same fresh machine, told where the declaration is.
     fresh.put("dotfiles/zshrc", "export A=1\n");
     fresh.put("dotfiles/app-settings.toml", "k = 1\n");
-    fresh.restore_exits(0, archive.to_str().unwrap(), &["--yes", "--declare", &decl]);
+    fresh.restore_exits(
+        0,
+        archive.to_str().unwrap(),
+        &["--run-commands", "--yes", "--declare", &decl],
+    );
     assert_eq!(fresh.read(".zshrc"), "export A=1\n");
 }
 

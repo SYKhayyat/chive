@@ -8,13 +8,15 @@ use crate::model::RecipeCall;
 pub struct SymlinkProber<'a> {
     recipe: String,
     scan_root: &'a Path,
+    home: Option<std::path::PathBuf>,
 }
 
 impl<'a> SymlinkProber<'a> {
-    pub fn new(recipe: &str, scan_root: &'a Path) -> Self {
+    pub fn new(recipe: &str, scan_root: &'a Path, home: Option<&Path>) -> Self {
         SymlinkProber {
             recipe: recipe.to_string(),
             scan_root,
+            home: home.map(Path::to_path_buf),
         }
     }
 
@@ -28,25 +30,35 @@ impl<'a> SymlinkProber<'a> {
                     .into(),
             );
         }
-        // An absolute target inside the scanned tree is written against {root},
-        // or the link would point into the old machine's layout on the new one.
-        // The scan root is resolved, so the target's directory is resolved too
-        // before the two are compared; the last component is left as written,
-        // because a link to a link is still a link to that link.
-        let resolved = match (target.parent(), target.file_name()) {
-            (Some(dir), Some(name)) if target.is_absolute() => {
-                Some(crate::catalog::real_path(dir).join(name))
-            }
-            _ => None,
-        };
-        let target = match resolved.as_deref().map(|t| t.strip_prefix(self.scan_root)) {
-            Some(Ok(inside)) => {
-                format!("{{root}}/{}", inside.to_string_lossy().replace('\\', "/"))
-            }
-            _ => target.to_string_lossy().into_owned(),
-        };
+        let target = portable_target(&target, self.scan_root, self.home.as_deref());
         Answer::Claim(RecipeCall::new(&self.recipe, [("target", target)]))
     }
+}
+
+/// A link's target as a catalog records it. A relative target is kept as
+/// written. An absolute one that leads into the scanned tree, or into the
+/// home directory, is recorded against `{root}` or `{home}`: on the machine
+/// that restores, those are somewhere else, and the link should follow them.
+pub fn portable_target(target: &Path, scan_root: &Path, home: Option<&Path>) -> String {
+    let resolved = match (target.parent(), target.file_name()) {
+        (Some(dir), Some(name)) if target.is_absolute() => {
+            Some(crate::catalog::real_path(dir).join(name))
+        }
+        _ => None,
+    };
+    let under = |base: &Path, token: &str| {
+        let inside = resolved.as_deref()?.strip_prefix(base).ok()?;
+        let inside = inside.to_string_lossy();
+        let inside = if cfg!(windows) {
+            inside.replace('\\', "/")
+        } else {
+            inside.into_owned()
+        };
+        Some(format!("{{{token}}}/{inside}"))
+    };
+    under(scan_root, "root")
+        .or_else(|| home.and_then(|h| under(h, "home")))
+        .unwrap_or_else(|| target.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -54,7 +66,7 @@ mod symlink_prober_tests {
     use super::*;
 
     fn prober(root: &Path) -> SymlinkProber<'_> {
-        SymlinkProber::new("relink", root)
+        SymlinkProber::new("relink", root, None)
     }
 
     #[test]

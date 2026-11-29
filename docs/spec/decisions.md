@@ -14,6 +14,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D7 | Category taxonomy: extension lists vs MIME-type detection | **open** | MVP: extension lists. MIME can be added without changing the catalog format. |
 | D12 | GUI framework: Tauri vs egui/iced | **open** | MVP: CLI only. GUI is phase 2. |
 | D13 | Project license | **ruled 10-06: MIT** | Was open; `Cargo.toml` said MIT while `README.md` and `docs/SUMMARY.md` said all-rights-reserved and no LICENSE file existed. MIT wins because it is the only value a machine reads. LICENSE file added. |
+| D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
 
 ## Ruled decisions
 
@@ -190,6 +191,8 @@ Every open question lives here with a status. Do not answer an open question in 
   | `backup` | The existing file is copied to `<dest>.chive-backup` first, then replaced. Shall's `copy_over` shape. |
   | `overwrite` | Replace without asking. The escape hatch, written where the decision lives (Shall's `ExecTrust::Warn`). |
 
+  *Changed by D39 (11-29): the file in the way is **moved** to `<dest>.chive-backup`, and under `overwrite` moved aside and deleted once the recipe has succeeded; either way it is put back if the recipe fails.*
+
   This applies to **every** entry, not only `{dest}`-bearing recipes — a package recipe's dest is still `root + path`. The setting changes what happens *after* chive knows a file is there; it never removes the knowledge.
 
 - **Tightened 11-28 (defect fix)**: under `backup`, a second restore copied the *restored* file over `<dest>.chive-backup`, destroying the only copy of what had been there first, exit 0. A backup that is already there is never written over: the entry is refused in the plan, by name, and nothing is run for it. *Built, never ruled*: refusing was chosen over numbering the backups (`.chive-backup.1`, …) because it keeps the one documented name and loses nothing; the owner may prefer numbering.
@@ -321,3 +324,114 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Removed**: `chive plan restore` (it is `restore --dry-run`) and `restore --all` (it is `restore` with no paths). `CHIVE_DRY_RUN` is gone too: it faked results rather than skipping actions, so a "dry-run" scan recorded a different machine from a real one (#57).
 - **Not answered here**: D3. A file already at its place is left alone whatever its contents, as before.
 
+
+## Decided 11-29, under the owner's instruction to decide
+
+On 11-29 the owner read an audit of the 11-28 rewrite — what the code did
+against the brief, the spec, and what the software ought to do where nobody
+had written it down — and answered it with: *"please fix every finding
+thoroughly, at its root. make your own decisions."* D32–D42 are those
+decisions. Each is **ruled by delegation**: made by the agent that did the
+work, on that instruction, and the owner's to reverse like any other. Each
+entry opens with what the audit found, on the real binary.
+
+### D32 — "Backed up" is a promise about another machine (ruled by delegation 11-29)
+
+- **Found**: of seven files a scan called backed up through git, three came back on an empty machine. The others were in a repository with no remote, in a commit never pushed, on a branch a clone would not check out, staged and never committed. A locally edited tracked file, and a package's config file the owner had edited, were called backed up as well.
+- **Ruling**: a file is `backed-up` only when running its recipe on a machine that has nothing would bring back **this** file. Evidence that falls short leaves a hole, and the hole says what is missing.
+  - **git.** A file is claimed when the branch being worked on follows a branch on a remote (else the remote's own default branch), the file is in that pushed branch's tree, and the work tree's copy does not differ from it. The recipe records the remote's `url` and the `branch`, both now required, and a clone checks that branch out. A repository with no remote, a branch with no upstream, a tracked file that is not pushed, and a file that differs from what is pushed each decline with their own reason.
+  - **Packages.** A manager row may carry `changed` + `changed_match`: a command, run once per package, that lists the files whose content is no longer what the package ships. Such a file is declined. `dpkg` and `rpm` have rows. This narrows D28 without reversing it: a config file a package owns is still backed up by installing the package — unless the owner edited it, when installing the package would bring back a different file.
+  - **Ignored versus untracked.** A file git has not been told about declines as *untracked* (new work, a real hole) or as *ignored* (the repository's own rules say git will never hold it), and a rule sees the difference as `git_untracked` / `git_ignored`.
+- **Not built**: a `changed` row for `pacman`, `apk`, `xbps`, `brew`, `cargo` or `go`. For those D28 stands unqualified.
+- **Cost accepted**: three more git commands per repository, and one verify per owning package (`dpkg --verify` reads every file of that package).
+
+### D33 — `not-needed` does not mean "delete it" (ruled by delegation 11-29)
+
+- **Found**: on a real 230,249-file tree, 167,533 files were holes, almost all of them ignored by a repository — virtual environments, caches, build output. The only way to take them out of the hole count was `not-needed`, and `not-needed` was exactly the set `clean` deletes. The brief's third state is "the owner said don't bother", which is a statement about backing up.
+- **Ruling**: there are still three states. `not-needed` means *don't bother backing this up* and nothing more. Whether `clean` may delete a file is a separate statement, `removable`, that only ever accompanies `not-needed`:
+  - the owner: `chive mark <path> not-needed --removable`;
+  - a rule: return `"removable"` (`"not-needed"` leaves the file alone);
+  - chive: a symlink to nothing, the one thing it may call dead (D19, D21).
+  `clean` removes removable files and no others.
+- **Why not a fourth state**: the question a state answers is "is this backed up?", and both kinds of `not-needed` answer it the same way. D19's guarantee gets stronger: deleting now needs the owner to have said *delete*, where before it needed them to have said *not needed*.
+- **A dead link keeps where it pointed** (`dead_link_to`), and `clean` shows it. A link to a volume that is not mounted is indistinguishable from a link to nothing, and the target is the only thing the owner would need to make it again.
+
+### D34 — A rule cannot call a file backed up (ruled by delegation 11-29)
+
+- **Found**: `target-state.md` said two things. The table of who may produce a state gave a rule `needs-backup` and `not-needed`; the Rules section let it return `"backed-up"`, recorded as a hole. So a rule returning `"backed-up"` for a file chive *could* rebuild turned it into a hole.
+- **Ruling**: a rule returns `"needs-backup"`, `"not-needed"`, `"removable"` or `()`. `"backed-up"` stops the scan and names the rule: a rule has no way of saying how. This corrects D21's "a rule may return any of the three".
+
+### D35 — A mark on a folder speaks for everything in it (ruled by delegation 11-29; settles part of #39 and #41)
+
+- **Found**: `chive mark Downloads not-needed` was accepted, recorded an entry for the directory, and did nothing for the files in it; `clean` then failed on the directory.
+- **Ruling**: a `needs-backup` or `not-needed` mark on a path governs that path and everything below it. The deepest mark wins (ruled 10-06 for #41), and taking a mark back uncovers the one above. A directory has no entry of its own: what was said about it is recorded on each file inside, decided by the owner. A file that turns up later is covered without another word.
+- **Still open, and refused rather than guessed**: a recipe for a folder. `backed-up` and `guess-first` on a directory are refused — whether one recipe may stand for a tree, and what `{dest}` means then, is #39's question and is the owner's.
+
+### D36 — A path is named as it is on disk (ruled by delegation 11-29)
+
+- **Found**: `mark`, `unmark` and `restore` read a path against the scan root whatever directory they ran in, and accepted a path that was not there. Standing in `~/Downloads`, `chive mark installer.dmg not-needed` marked `~/installer.dmg` — some other file, or none — and reported success. An absolute path inside the root was refused as "catalog is invalid".
+- **Ruling**: a path the owner types is absolute, or relative to where they are standing, like a path given to any other command. It is resolved the way a scan resolves it and must land inside the scanned directory (for `restore`, the directory being restored into); otherwise it is refused, exit 3. A path that is not on this machine is still accepted (#45) and the answer says so.
+- **Changed with it**: the harness, and every example in the docs, now runs chive from inside the home.
+
+### D37 — A scan accounts for everything it meets (ruled by delegation 11-29)
+
+- **Found**: a directory the scan could not read, a file with a backslash in its name (systemd writes them by the dozen), and a name that is not UTF-8 were all left out without a word, exit 0. A scan of a directory itself named `build` cataloged nothing. Two files `a\b` and `a/b` aborted the whole scan.
+- **Ruling**: nothing is left out silently.
+  - What a scan meets and cannot put in a state is recorded in the catalog (`[[skipped]]`: the path as seen, and why) and said by `scan`, `holes` and `stats`.
+  - A backslash is a character in a name. On Unix it is kept as written; a catalog path is checked for `..`, `.` and empty segments under **both** readings of the separator, so the path stays contained on whichever machine joins it. This replaces "no backslash" in the containment rule.
+  - The ignore list applies to what is found inside the scanned directory, never to that directory itself. A path that is not a directory is not scanned.
+  - A scan says how many directories it did not enter because of their name, and where. The list itself is unchanged (#15 is still open).
+
+### D38 — A rescan keeps what has gone missing (ruled by delegation 11-29)
+
+- **Found**: delete a tracked file, scan, and `restore` said "not in this archive". The case chive exists for — a file lost by accident — worked only if the owner never scanned again.
+- **Ruling**: a `backed-up` entry whose file is gone is kept, `present = false`, and the scan says how many there are. Evidence that survives the file decides whether it is still owed: a package manager's records, a pushed branch. Where the recipe that claimed it cannot be asked any more — a link, a repository deleted whole — what it said last time stands. An entry whose evidence now says no (the file was removed from the repository) is dropped. `chive scan --forget-missing` drops them all; `chive status --missing` lists them.
+- **Not answered**: D2 (a manager that restores by itself) and D3 (what "absent" means beyond "nothing is at the path").
+
+### D39 — A restore replaces what it said it would, and puts back what it could not (ruled by delegation 11-29)
+
+- **Found**: under `overwrite` and `backup` the plan said a file in the way "will be replaced", and nothing removed it: `ln` failed with "File exists". Under `backup` that left a `.chive-backup` copy beside an untouched original, which then made the next restore refuse. Package installs ran with no terminal and captured output, so a manager's question had nobody to answer it; `dnf reinstall` cannot install a package that is not there, which is every package on a new machine; the commands were hard-wired to `sudo`, which a root shell in a container does not have.
+- **Ruling**:
+  - For a recipe that writes the file itself, what is in the way is **moved**, not copied or written over: to `<dest>.chive-backup` under `backup` (kept), to `<dest>.chive-replaced` under `overwrite` (deleted once the file is back). If the recipe fails, what it displaced is put back. A directory in the way is never deleted: `overwrite` refuses it, `backup` moves it.
+  - A link in the way is moved like anything else, so it is never written through. The refusal for "a link leading out of the root" now applies only where the occupant is left in place (a package manager's own files).
+  - Commands run with the terminal attached: they read chive's input, and what they print is shown as it is printed.
+  - A manager row says `root = true` instead of spelling `sudo`; `sudo` is used, and needed, only where chive is not root. `install` carries the manager's own "assume yes". A row may carry `repair`, run only if the file is still missing after `install`.
+  - A link restored before what it points at is reported as restored, with where it points and that nothing is there.
+  - A plan nobody answers (no terminal) exits 3, not 0. An explicit "no" is still 0.
+- **Not verified**: the built-in rows against the real `apt-get`, `pacman`, `dnf`, `apk` and `xbps-install`. They follow each tool's documented flags.
+
+### D40 — Shell text an archive brings needs its own yes (ruled by delegation 11-29)
+
+- **Found**: a catalog that says `decided_by = "owner"` over a `run-command` ran its shell text under `restore --from <file> --yes`. "Only the owner may call it" was a claim the file made about itself.
+- **Ruling**: the machine's own catalog holds what its owner typed, and `--yes` covers it. An archive named with `--from` is a file from somewhere:
+  - its shell text is shown in the plan, and runs only with `--run-commands` or a second, separate yes at the prompt. `--yes` alone refuses those entries by name, exit 3;
+  - `import` lists the shell text a catalog carries and asks before making it this machine's own (`--yes` to skip the question);
+  - an entry that says a *declaration* decided it may call an owner-only recipe only where a declaration loaded on this machine binds that path to that call.
+- **What this does not claim**: that an archive is safe. A package name, a crate, a repository URL from an archive are run as written, and installing software is running it. The boundary is the plan the owner reads; this ruling makes sure a shell command cannot ride through on a yes that was given for something else.
+
+### D41 — The catalog follows its owner and is never replaced unasked (ruled by delegation 11-29)
+
+- **Found**: `import` over an existing catalog replaced it and every mark in it without a word — the loss a scan had just been taught to refuse. After importing the old machine's catalog on a new one, `scan` was refused for ever, because the root differed; the marks could not follow the owner.
+- **Ruling**:
+  - `import` refuses while this machine has a catalog, saying how many marks it holds; `--replace` is the owner saying so.
+  - `chive scan <dir> --adopt` takes over a catalog written for a directory that is **not on this machine**: the marks are kept, the root becomes `<dir>`, and backed-up files not restored yet stay owed (D38). While the directory the catalog describes is still here, adopting is refused — that is a second tree, and it wants a second store.
+  - One command at a time changes a store: the commands that write hold a lock, and a second one is refused rather than left to write back what it read.
+  - A catalog written before the three backup states is refused with that reason, not with a parse error. There is still no reader for it.
+  - An entry a declaration decided records which declaration (`declaration = "<as the owner named it>"`), so a machine that has not loaded it can say which to load. A declaration named by URL may be held at a commit, tag or branch (`<url>#<rev>`); `library fetch` does not move a pinned one. A relative path in `config.toml` is relative to `config.toml`.
+  - A link whose absolute target is inside the home directory but outside the scanned tree is recorded against `{home}`.
+
+### D42 — What the owner installed is part of the archive (ruled by delegation 11-29)
+
+- **Found**: `chive scan ~/` recorded no system packages at all. The catalog is one tree, and what `apt` or `brew` installed lives in another. "The `home.nix` you never wrote" is, more than anything, a list of packages.
+- **Ruling**: a manager row may carry `list` + `list_match`: a command, run once per scan, that lists the packages the owner installed *on purpose* — `apt-mark showmanual`, `pacman -Qqe`, `brew leaves` — not the ones that came along as dependencies. They are recorded in the catalog as `[[packages]]` (name, kind, the manager that listed it), beside the files and not as files.
+  - `restore` with no paths installs the packages this machine lacks, before any file, through the same `install-package` resolution as a file's (so the same kinds, and the same refusal by name where no manager fits). What this machine's own managers already list is left alone. Naming files restores files only.
+  - A manager that is installed and cannot list its packages is named, in `[[skipped]]`, wherever holes are counted. Its packages are missing from the archive, which is different from there being none.
+  - A package has no file to check, so its install succeeds when the command does, and the `repair` step is not used.
+- **Not built**: versions (see below); `go` (it has no list of what was installed on purpose); removing from the target what the archive does not list — chive adds, and never uninstalls.
+- **Not verified**: every `list` row. `brew leaves` could not run where this was written (the Homebrew there belongs to another user, which is how the "cannot list" path was found); the Linux rows follow each tool's documentation.
+
+### Still open after 11-29
+
+- **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
+- **Scale.** One TOML file is read and written whole by every command (D9). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
+- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #39's folder recipes, #41's grouped rendering, #42, #44, #61.

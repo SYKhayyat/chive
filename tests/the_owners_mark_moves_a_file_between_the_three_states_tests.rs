@@ -150,15 +150,13 @@ fn a_mark_that_does_not_make_sense_is_refused_and_nothing_is_recorded() {
             "only `backed-up` says how",
         ),
         (vec!["mark", f, "restorable"], "is not a mark"),
+        (vec!["mark", "../outside", "not-needed"], "is not inside"),
+        (vec!["mark", "/etc/passwd", "not-needed"], "is not inside"),
+        (vec!["unmark", "a/../../b"], "is not inside"),
         (
-            vec!["mark", "../outside", "not-needed"],
-            "escapes the scan root",
+            vec!["mark", f, "needs-backup", "--removable"],
+            "--removable goes with `not-needed`",
         ),
-        (
-            vec!["mark", "/etc/passwd", "not-needed"],
-            "escapes the scan root",
-        ),
-        (vec!["unmark", "a/../b"], "escapes the scan root"),
     ] {
         let (out, code) = env.run(&args);
         assert!(
@@ -193,7 +191,7 @@ fn a_recipe_marked_for_a_file_that_is_not_here_reaches_the_machine_that_needs_it
     fresh.restore_exits(
         0,
         old.catalog_file().to_str().unwrap(),
-        &["--yes", "future/tool.conf"],
+        &["--run-commands", "--yes", "future/tool.conf"],
     );
     assert_eq!(fresh.read("future/tool.conf").trim(), "planned");
 }
@@ -224,6 +222,7 @@ fn unmarking_a_file_chive_can_explain_hands_it_back_to_the_guess() {
     let env = Env::new("mark_unmark_explained");
     env.put("repo/tracked.txt", "x");
     env.git_repo("repo");
+    env.publish("repo");
     env.scan();
     let f = "repo/tracked.txt";
     assert_eq!(env.entry(f).recipe(), "checkout-repo");

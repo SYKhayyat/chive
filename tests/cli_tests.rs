@@ -123,7 +123,7 @@ fn export_and_import_move_the_whole_catalog_between_stores() {
     assert!(out.contains("exported 2 file(s)"), "{out}");
 
     let b = Env::new("cli_export_b");
-    let out = b.ok(&["import", "--from", archive.to_str().unwrap()]);
+    let out = b.ok(&["import", "--from", archive.to_str().unwrap(), "--yes"]);
     assert!(out.contains("imported 2 file(s) and 2 mark(s)"), "{out}");
     assert_eq!(b.catalog_text(), a.catalog_text());
     assert_eq!(b.ok(&["status"]), a.ok(&["status"]));
@@ -139,8 +139,8 @@ fn clean_asks_first_and_removes_only_what_is_not_needed() {
     env.put("junk.bin", "x");
     env.put("more/junk.iso", "x");
     env.scan();
-    env.ok(&["mark", "junk.bin", "not-needed"]);
-    env.ok(&["mark", "more/junk.iso", "not-needed"]);
+    env.ok(&["mark", "junk.bin", "not-needed", "--removable"]);
+    env.ok(&["mark", "more/junk.iso", "not-needed", "--removable"]);
 
     let preview = env.ok(&["clean", "--dry-run"]);
     assert!(preview.contains("Would remove 2 file(s):"), "{preview}");
@@ -177,8 +177,8 @@ fn a_file_clean_cannot_remove_is_a_nonzero_exit() {
     env.put("locked/junk.bin", "x");
     env.put("free.bin", "x");
     env.scan();
-    env.ok(&["mark", "locked/junk.bin", "not-needed"]);
-    env.ok(&["mark", "free.bin", "not-needed"]);
+    env.ok(&["mark", "locked/junk.bin", "not-needed", "--removable"]);
+    env.ok(&["mark", "free.bin", "not-needed", "--removable"]);
     let dir = env.home.join("locked");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 

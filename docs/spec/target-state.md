@@ -27,7 +27,7 @@ Every file on the machine ends up in exactly one of three states.
 |-------|---------|---------|
 | `backed-up` | Something knows how to rebuild it: the catalog holds a recipe call. | never |
 | `needs-backup` | It needs backing up, and nothing knows how yet. A **hole** — and the count of these is the number that matters most. | never |
-| `not-needed` | The owner said don't bother. Safe to ignore, and safe to delete. | yes |
+| `not-needed` | The owner said don't bother backing it up. It is left where it is. | only where it is also *removable* |
 
 `needs-backup` is the resting state for anything chive cannot explain, and the
 assumption is that the file matters: a package manager that was not installed to
@@ -38,15 +38,26 @@ file cannot be deleted by chive failing to understand it (D19).
 The owner's mark is what moves a file between the three, and the owner can say,
 for any file, exactly how to back it up (D30).
 
+**`backed-up` is a promise about another machine** (D32): run the recipe on a
+machine that has nothing, and this file is back as it is here. Evidence that
+falls short of that — a repository nobody pushed, an edit nobody committed, a
+package's file the owner changed — leaves a hole, and the hole says what is
+missing.
+
+**`not-needed` is not "delete it"** (D33). Whether `clean` may delete a file is
+a second thing to say, *removable*, and only a `not-needed` file can be.
+A virtual environment is not needed and must not be deleted; an old installer
+is not needed and may be. The owner says which.
+
 ### Who may put a file in a state
 
 | Decided by | May produce | Recorded as `decided_by` |
 |------------|-------------|--------------------------|
 | The owner's mark (`mark`, `unmark`, or a hand-edited catalog) | all three | `owner` |
-| One of the owner's `[[rules]]` | `needs-backup`, `not-needed` | `rule` |
+| One of the owner's `[[rules]]` | `needs-backup`, `not-needed` (removable or not) | `rule` |
 | A `[[backup]]` row in a declaration the owner loaded | `backed-up` | `declaration` |
 | chive's own guess: a recipe from the library proposed it | `backed-up` | `chive` |
-| chive: the file is provably dead | `not-needed` | `chive` |
+| chive: the file is provably dead | `not-needed`, removable | `chive` |
 | chive: nothing explains it | `needs-backup` | `chive` |
 
 **Provably dead** is the only way chive puts a file in `not-needed` by itself,
@@ -67,14 +78,21 @@ The proof is of the moment. `clean` proves it again before removing anything
 chive itself called dead: a link that has been repaired, or replaced by a real
 file, since the last scan is kept and named.
 
+A link to a volume that is not mounted looks exactly like a link to nothing.
+So the entry keeps where the link pointed (`dead_link_to`), and `clean` shows
+it before asking: the target is the one thing the owner would need to make the
+link again.
+
 ### How a state is assigned during a scan
 
 For one path, the first of these that applies decides:
 
 1. The path is inside an ignored directory — it is not cataloged at all.
-2. The owner's newest mark for the path pins a state (D20). `backed-up` carries
-   the recipe the owner gave; `needs-backup` and `not-needed` carry nothing.
-   An `unmarked` or `guess-first` mark pins nothing and falls through.
+2. The owner's mark pins a state (D20): the newest mark on the path itself, or
+   failing that on the nearest folder above it (D35). `backed-up` carries the
+   recipe the owner gave; `needs-backup` and `not-needed` carry nothing, and
+   `not-needed` may be removable. A `guess-first` mark pins nothing and falls
+   through; an `unmarked` one hands the path back to the folder above.
 3. One of the owner's rules has an opinion — the rule's state.
 4. A recipe backs the file up:
    - a `[[backup]]` row in a loaded declaration names the path — that recipe,
@@ -96,12 +114,30 @@ is planned (#45).
 A scan and every verb answer "what is this path, right now" through the same
 code, so a rescan never changes what a verb just wrote.
 
+### What a scan must not lose (D37, D38)
+
+**Nothing is left out in silence.** What a scan meets and cannot put in a state
+— a directory it may not read, a name that is not UTF-8 — is recorded in the
+catalog with the reason (`[[skipped]]`) and said by `scan`, `holes` and
+`stats`. A scan also says how many directories it did not enter because of
+their name, and where they are. The ignore list applies to what is found
+inside the scanned directory, never to that directory itself.
+
+**A backed-up file that has gone missing is kept.** It is what the archive is
+for. Its entry stays, `present = false`, and the scan says how many there are.
+Evidence that survives the file decides whether it is still owed: a package
+manager's records, a pushed branch. Where the recipe that claimed it can no
+longer be asked — a link, a repository deleted whole — what it said last time
+stands. An entry whose evidence now says no is dropped, and
+`chive scan --forget-missing` drops them all.
+
 ### States and `clean`
 
-`chive clean` removes only `not-needed` files (with confirmation unless
-`--force`). It can never touch `backed-up` or `needs-backup`. The set it may
-remove is exactly the set the owner — or a rule they wrote — named, plus links
-that are still links to nothing.
+`chive clean` removes only files that are `not-needed` **and removable** (with
+confirmation unless `--force`). It can never touch `backed-up` or
+`needs-backup`, and it does not touch a `not-needed` file nobody called
+removable. The set it may remove is exactly the set the owner — or a rule they
+wrote — said to delete, plus links that are still links to nothing.
 
 ## Recipes
 
@@ -124,7 +160,7 @@ package = "ripgrep"
 
 The command is produced on the machine that restores, at restore time, from
 that machine's library and against what that machine actually has (D5). The
-entry above becomes `sudo apt-get install --reinstall ripgrep` on a machine
+entry above becomes `sudo apt-get install -y --reinstall ripgrep` on a machine
 with `apt-get`, `brew reinstall ripgrep` on a Mac, and on a machine with
 neither it is refused in the plan with the reason — before anything runs.
 
@@ -148,17 +184,16 @@ each row came from, and what this machine can and cannot carry out.
 ```toml
 [[recipe]]
 name = "checkout-repo"
-about = "a git repository tracks the file; cloning it, or checking the file out, puts it back"
+about = "a branch pushed to a remote holds the file as it is here; cloning it, or checking the file out, puts it back"
 guess = "git"                # the evidence that lets a scan propose it; absent = never guessed
-args = ["repo", "file"]      # every call supplies these
-optional = ["url"]
+args = ["repo", "file", "url", "branch"]   # every call supplies these
 inside_root = ["repo"]       # a directory under the restore root; expands to its full path
 relative = ["file"]          # a relative path: no `..`, not absolute
 
 [[recipe.variant]]           # one way to carry it out; chosen on the target
 needs = ["git"]              # programs that must be on PATH there
 steps = [
-    { run = ["git", "clone", "--", "{url}", "{repo}"], unless_exists = "{repo}/.git" },
+    { run = ["git", "clone", "--branch", "{branch}", "--", "{url}", "{repo}"], unless_exists = "{repo}/.git" },
     { run = ["git", "-C", "{repo}", "checkout", "HEAD", "--", "{file}"], if_still_missing = true },
 ]
 ```
@@ -169,7 +204,8 @@ shell text), `owner_only`, `category` (what the file is when its extension does
 not say), and `[[recipe.variant]]`.
 
 Variant fields: `os` (`linux` / `macos` / `windows`; absent means any), `needs`,
-`when` (argument values this variant requires), and `steps`. A step is an argv
+`when` (argument values this variant requires), `root` (the steps change the
+system: they run through `sudo` where chive is not root already), and `steps`. A step is an argv
 list — there is no shell. `unless_exists` leaves a step out of the plan when
 that path is already there; `if_still_missing = true` skips a step when its turn
 comes if an earlier command of the same restore already put the file in place.
@@ -196,8 +232,10 @@ os = ["linux"]
 probe = ["dpkg", "-S", "{abs}"]       # how it answers ownership
 name_match = '^([^: ]+)'              # capture 1, against trimmed stdout, is the package
 territory = ["/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt", "/var/lib/dpkg"]
-install = ["sudo", "apt-get", "install", "--reinstall", "{package}"]
-needs = ["sudo", "apt-get"]
+install = ["apt-get", "install", "-y", "--reinstall", "{package}"]
+root = true                           # through `sudo`, unless chive is root already
+changed = ["dpkg", "--verify", "{package}"]            # which of its files were edited
+changed_match = '^(?:..5\S*|missing)\s+(?:[a-z]\s+)?(/.*)$'
 ```
 
 A manager answers ownership one of three ways, or not at all:
@@ -209,9 +247,24 @@ A manager answers ownership one of three ways, or not at all:
 - `inventory` + `inventory_package` / `inventory_file` / `inventory_path` — run
   one command per scan that lists what is installed (`cargo install --list`).
 
+`changed` + `changed_match` is how a manager says which of a package's files no
+longer hold what the package ships (D32). It is run once per package; capture 1
+of the regex, against each line it prints, is such a file. That file is not
+backed up by installing the package — the install would bring back a different
+file — so it is a hole. A manager without the pair claims every file it owns.
+
+`install` runs after the owner has approved the plan, so it carries the
+manager's own "assume yes" and does not stop to ask. `repair` is a second
+command, run only if the file is still missing after `install`: a manager that
+finds the package already installed does nothing, which does not put a deleted
+file back. `root = true` says both change the system (D39).
+
 `territory` is the directories a manager keeps files under; `{home}` is the home
 directory. A file anywhere else is never asked about. Whether a manager's
 program is on `PATH` is looked up once per scan, not once per file.
+
+`list` + `list_match` is how a manager says what the owner installed on purpose
+(D42) — see "Installed packages" below.
 
 `kind` is what makes one entry restorable by a different manager. `apt`,
 `pacman`, `dnf`, `apk`, `xbps` and `brew` share the kind `system`: a package one
@@ -225,12 +278,42 @@ packages), `brew` (any of Homebrew's Cellars), `cargo` (`~/.cargo/bin`) and `go`
 (`~/go/bin`). Nix is deliberately absent: no verb re-derives a file from a
 derivation path on a fresh machine.
 
+### Installed packages (D42)
+
+A machine is its files and the software its owner installed. A scan of a home
+directory never walks where a system package lives, so the packages are asked
+for directly: each manager on the machine that has a `list` command is run
+once, and every package it names — the ones installed on purpose, not their
+dependencies — is recorded in the catalog as a `[[packages]]` row.
+
+```toml
+[[packages]]
+name = "ripgrep"
+kind = "system"
+manager = "brew"
+```
+
+A package is not a file and is in none of the three states: it is installed or
+it is not. `restore` with no paths installs the ones this machine lacks, before
+any file, by the same resolution as a file's `install-package` — a manager of
+the same kind, preferring the one that listed it, refused by name where none
+fits. What this machine's managers already list is left alone. chive adds; it
+never uninstalls.
+
+A manager that is here and cannot list its packages is recorded in
+`[[skipped]]` and named: its packages are missing from the archive, which is
+not the same as there being none.
+
+Shipped `list` rows: `dpkg` (`apt-mark showmanual`), `pacman` (`-Qqe`), `dnf`
+(`repoquery --userinstalled`), `apk` (`/etc/apk/world`), `xbps` (`xbps-query
+-m`), `brew` (`leaves`), `cargo` (`install --list`).
+
 ### The four recipes that ship (D27)
 
 | Recipe | A scan proposes it when | Arguments | On the target |
 |--------|------------------------|-----------|---------------|
 | `install-package` | a manager in the library owns the file | `package`, `kind`, [`manager`] | installs the package with a manager of that kind |
-| `checkout-repo` | a git work tree tracks the file | `repo`, `file`, [`url`] | clones the repository if it is not there, else checks the file out |
+| `checkout-repo` | a branch pushed to a remote holds the file exactly as it is here | `repo`, `file`, `url`, `branch` | clones that branch if the repository is not there, else checks the file out |
 | `relink` | the file is a symlink whose target resolves | `target` | makes the link again |
 | `run-command` | never; only the owner calls it | `command` | runs the owner's command through `sh -c` |
 
@@ -239,18 +322,26 @@ the order of the rows, so it is data too.
 
 - **`install-package`** may be the recipe for *any* file a package owns,
   including a config file (D28): reinstalling the package is how
-  `/etc/ssh/sshd_config` comes back. It restores the file as shipped; an owner
-  who edited it and wants the edit marks or declares that path.
-- **`checkout-repo`** records the repository relative to the scan root (`.`
-  when the scanned directory is the repository), the file relative to the
-  repository, and the origin URL when there is one. On a machine where the
-  repository is missing it is cloned — once, however many files it holds — and
-  where it is missing with no URL recorded the entry is refused in the plan. A
-  repository *above* the scanned directory is not claimed: a restore could not
-  put it anywhere.
+  `/etc/ssh/sshd_config` comes back. It restores the file as shipped. Where
+  the manager can say a file was edited since (`changed`), the edited file is
+  a hole instead (D32); where it cannot, the claim stands, and an owner who
+  wants their edit marks or declares that path.
+- **`checkout-repo`** claims a file only when a clone would bring back this
+  file (D32): the branch being worked on follows a branch on a remote (failing
+  that, the remote's own default branch is used), the file is in that pushed
+  branch, and the copy on disk does not differ from it. It records the
+  repository relative to the scan root (`.` when the scanned directory is the
+  repository), the file relative to the repository, the remote's URL, and the
+  branch. On a machine where the repository is missing that branch is cloned —
+  once, however many files it holds. Everything short of that declines with
+  its own reason: no remote, no upstream, not in any pushed commit, differs
+  from what is pushed, untracked, ignored. A repository *above* the scanned
+  directory is not claimed: a restore could not put it anywhere.
 - **`relink`** records the link's target as written, except that an absolute
-  target inside the scanned tree is recorded as `{root}/…`, so the link points
-  into the new machine's tree and not the old one's.
+  target inside the scanned tree is recorded as `{root}/…`, and one inside the
+  home directory as `{home}/…`, so the link points into the new machine's tree
+  and not the old one's. A link restored before what it points at is reported
+  as restored, with where it points and that nothing is there yet.
 - **`run-command`** is the owner's own command, exactly as they wrote it. It is
   `owner_only`: an entry may call it only if the owner decided that entry, by
   mark or by declaration.
@@ -271,6 +362,28 @@ A catalog may have come from anywhere, and its arguments end up in commands. So:
   spliced into shell text. If the value to splice holds a character the shell
   acts on (`'` `"` `` ` `` `$` `\` or a newline), the entry is refused: chive
   cannot know how the owner's command quotes it.
+
+### Whose word a catalog is (D40)
+
+"The owner decided this" is something a catalog says about itself, and a file
+can say anything. So it matters which catalog is speaking:
+
+- **This machine's own catalog** holds what its owner typed here. Its shell
+  text runs when the owner approves the plan.
+- **An archive named with `--from`** is a file from somewhere. Its shell text
+  is shown in the plan like everything else, and runs only with
+  `--run-commands` or a second, separate yes at the prompt. `--yes` alone
+  refuses those entries by name. `import` lists the shell text a catalog
+  carries, and asks, before making it this machine's own.
+- **An entry that says a declaration decided it** may call an owner-only recipe
+  only where a declaration loaded on this machine binds that path to that
+  call.
+
+None of this makes an archive safe to restore unread. A package name, a crate
+or a repository URL in an archive is run as written, and installing software
+is running it. The boundary is the plan the owner reads before saying yes;
+these rules make sure a shell command cannot ride through on a yes that was
+given for something else.
 
 ## Declarations (D29)
 
@@ -301,9 +414,16 @@ declarations = ["~/dotfiles/chive.toml", "https://example.com/me/machine.git"]
 ```
 
 Each is a path to a TOML file, a directory holding `chive.toml`, or a git URL of
-a repository holding `chive.toml`. A git declaration is cloned the first time it
-is needed, into `<config-dir>/declarations/`, and read from that checkout
-afterwards; `chive library fetch` updates it.
+a repository holding `chive.toml`. A relative path in `config.toml` is relative
+to `config.toml`; one given to `--declare` is relative to where chive runs. A
+git declaration is cloned the first time it is needed, into
+`<config-dir>/declarations/`, and read from that checkout afterwards;
+`chive library fetch` updates it.
+
+A URL may end in `#<rev>` — a commit, a tag or a branch — to hold the
+declaration there. A declaration can define a recipe that runs anything, so
+what it says tomorrow is up to whoever controls the repository; a pin makes it
+what the owner read today, and `library fetch` does not move it.
 
 - A row in a declaration replaces a built-in row of the same name.
 - **A declared recipe always beats a guessed one.** A `[[backup]]` row for a
@@ -319,6 +439,9 @@ afterwards; `chive library fetch` updates it.
 - A declaration that cannot be read, or that does not check out against the
   rest of the library, stops the command. Nothing is scanned or restored with
   half a library.
+- An entry a declaration decided records which one, as the owner named it
+  (`declaration`). A machine that has not loaded it refuses the entry and says
+  which declaration to load.
 
 ## The owner's marks
 
@@ -330,10 +453,24 @@ or erases the log — it reads it and re-applies it (D20).
 chive mark <path> backed-up --recipe <name> [--arg <name>=<value>]...
 chive mark <path> backed-up --command '<shell command>'
 chive mark <path> needs-backup     # a hole, whatever chive thinks it knows
-chive mark <path> not-needed       # don't bother; clean may remove it
+chive mark <path> not-needed       # don't bother backing it up; it stays where it is
+chive mark <path> not-needed --removable   # ...and `chive clean` may delete it
 chive mark <path> guess-first      # no state of your own: let the guess outrank a declaration here
 chive unmark <path>                # take your mark back; chive works the file out again
 ```
+
+**A path is named as it is on disk** (D36): absolute, or relative to where the
+owner is standing, like a path given to any other command. It must land
+inside the scanned directory; anything else is refused. Read against the wrong
+directory, a path marks the wrong file — and a wrong `not-needed --removable`
+is a deletion.
+
+**A folder speaks for everything in it** (D35). A `needs-backup` or
+`not-needed` mark on a folder governs every file below it, including files
+that turn up later. The deepest mark wins, and taking one back uncovers the
+one above. A folder has no entry of its own: each file in it carries the
+decision, decided by the owner. A recipe is for one file, so `backed-up` and
+`guess-first` are refused on a folder.
 
 `--recipe` calls any recipe in this machine's library; a recipe that is not
 there, a missing argument, or an argument the recipe does not take is refused
@@ -366,10 +503,27 @@ script = '''
 ```
 
 A script sees the file's `path`, `size`, `extension`, `is_symlink`,
-`link_resolves` and `package_name` (the package that owns the file, or `""`). It
-returns one of `"backed-up"`, `"needs-backup"`, `"not-needed"`, or `()` for no
-opinion. A rule cannot say *how*, so `"backed-up"` from a rule is recorded as a
-hole of the rule's until a recipe is marked or declared for the path.
+`link_resolves`, `package_name` (the package that owns the file, or `""`),
+`git_ignored` (a repository's own ignore rules match it) and `git_untracked`
+(it is in a repository that has not been told about it and does not ignore it:
+new work). It returns `"needs-backup"`, `"not-needed"` (leave it where it is),
+`"removable"` (not needed, and `clean` may delete it), or `()` for no opinion.
+
+A rule cannot say a file is backed up: it has no way of saying how. A rule that
+returns `"backed-up"` stops the scan and is named (D34).
+
+`git_ignored` is what makes a developer's home workable. Almost every hole in
+one is something a repository ignores — a virtual environment, a cache, build
+output — and one rule sets all of it aside without touching new work or the
+secrets that are ignored for a different reason:
+
+```toml
+[[rules]]
+name = "what git ignores is derived"
+script = '''
+  if git_ignored && !path.ends_with(".env") { "not-needed" } else { () }
+'''
+```
 
 A rule's decision is recorded with `decided_by = "rule"`. It holds while the
 rule is in the config and says so; removing the rule takes the decision back at
@@ -384,7 +538,7 @@ no processes.
 ## Restore
 
 ```bash
-chive restore [<path>...] [--from <archive>] [--root <dir>] [--exclude <path>]... [--dry-run] [--yes]
+chive restore [<path>...] [--from <archive>] [--root <dir>] [--exclude <path>]... [--dry-run] [--yes] [--run-commands]
 ```
 
 One command takes a machine and makes it match the archive (D31). It plans
@@ -395,8 +549,9 @@ first, shows what it will do, then applies exactly that.
 - **The root** is `--root <dir>`; without it, the archive's own root while that
   exists on this machine, and this machine's home when it does not (which is
   every archive that came from another machine).
-- **What is restored** is every `backed-up` entry, or only the named paths,
-  minus `--exclude`.
+- **What is restored** is every `backed-up` entry and every recorded package
+  this machine lacks (D42) — or only the named paths — minus `--exclude`. Paths are named as they will be on disk (D36): absolute,
+  or relative to where the owner is standing, and inside the root.
 
 ### The plan
 
@@ -412,6 +567,9 @@ anything:
     argument the recipe needs here);
   - the path, or an argument, would leave the root;
   - under `backup`, a backup from an earlier restore is still in the way;
+  - under `overwrite`, what is in the way is a directory;
+  - the recipe is shell text the archive itself carries, and the owner has not
+    said to run it (D40);
   - a path the owner named is a hole, is `not-needed`, or is not in the archive.
 
 Entries that need the same command share it: one install per package, one clone
@@ -423,7 +581,7 @@ and by path within a recipe.
 Restore plan: into /home/new, from the archive of desktop (/home/old, scanned 2026-11-28T12:00:00+00:00)
 
 Will run 3 command(s), and up to 2 more only for a file still missing by then, to restore 4 file(s):
-  1. git clone -- https://example.com/me/dotfiles.git /home/new/dotfiles
+  1. git clone --branch main -- https://example.com/me/dotfiles.git /home/new/dotfiles
        dotfiles/emacs/init.el
        dotfiles/zshrc
   2. git -C /home/new/dotfiles checkout HEAD -- emacs/init.el   (only if still missing)
@@ -445,11 +603,16 @@ Not in this plan: 2 hole(s) the archive has no recipe for (`chive holes`).
 `--dry-run` stops after the plan. Otherwise chive asks `Apply this plan? [y/N]`
 (`--yes` skips the question). What runs is what was shown: if the machine
 changed while the question was on screen, nothing is run and chive says so.
+Where an archive given with `--from` brings shell text of its own, a second
+question asks about that, and only that (D40).
 
 ### Applying
 
-- Everything chive does to make room — the `backup` copy, the destination's
-  directory — happens before the first command.
+- Everything chive does to make room — moving aside what is in the way, the
+  destination's directory — happens before the first command.
+- Commands run with the terminal attached: they read what the owner types, and
+  what they print is shown as it is printed. A package manager that asks for a
+  password can be answered.
 - The directory a file lives in is created for a recipe whose steps name
   `{dest}`. A fresh machine has none of the directories the source layout
   implies. It is not created for a recipe that does not write the file itself;
@@ -459,9 +622,10 @@ changed while the question was on screen, nothing is run and chive says so.
 - A file is **restored** only if something is at its place afterwards. A
   command that exits 0 and leaves nothing there is a failure, reported with the
   path.
+- A recipe that fails has what it displaced put back, and the failure says so.
 
 ```
-running: git clone -- https://example.com/me/dotfiles.git /home/new/dotfiles
+running: git clone --branch main -- https://example.com/me/dotfiles.git /home/new/dotfiles
 running: ln -s -- /home/new/dotfiles/zshrc /home/new/.zshrc
 running: sh -c 'cp /mnt/nas/thesis.pdf '\''/home/new/Documents/thesis.pdf'\'''
 refused:      opt/bin/rg — install-package: needs brew, which is not on this machine
@@ -473,8 +637,10 @@ failed:       Documents/thesis.pdf — exit code 1: cp: /mnt/nas/thesis.pdf: No 
 
 **Exit status.** 0 when everything selected was restored or was already here; 1
 when any command failed; 3 when nothing failed but something was refused.
-`--dry-run` exits 3 when the plan refuses anything. `clean` follows the same
-honesty rule: a path it could not remove makes the exit non-zero.
+`--dry-run` exits 3 when the plan refuses anything. A plan that nobody answers
+— there is no terminal — exits 3 as well: nothing was restored, and a script
+must be able to tell. Answering "no" is a decision and exits 0. `clean` follows
+the same honesty rule: a path it could not remove makes the exit non-zero.
 
 ### A file already in the way
 
@@ -484,12 +650,21 @@ question: a dangling symlink is a real occupant. `policy.restore.overwrite`
 decides:
 
 - `refuse` (default) — the file is left alone. D15 as written.
-- `backup` — it is copied to `<dest>.chive-backup` first, then the recipe runs.
-  A backup that is already there is never written over: the entry is refused.
-- `overwrite` — the recipe runs with no copy kept.
+- `backup` — it is moved to `<dest>.chive-backup`, then the recipe runs. A
+  backup that is already there is never written over: the entry is refused.
+- `overwrite` — it is moved out of the way, the recipe runs, and once the file
+  is back what was moved is deleted.
 
-Under `backup` and `overwrite`, a file in the way that is a symbolic link
-leading out of the root is refused rather than written through.
+What is in the way is **moved**, never written over and never written through
+(D39): a recipe gets a clear place to write, whatever it runs, and a link in
+the way cannot carry a write somewhere else. If the recipe fails, what it
+displaced is put back. A directory in the way is never deleted: `overwrite`
+refuses the entry, `backup` moves the directory aside whole.
+
+A recipe that does not write the file itself — a package manager placing its
+own files — is left to replace them in place. Under `backup` the file is copied
+aside first; and there, a link in the way that leads out of the root is refused
+rather than left for a command to write through.
 
 ## Path containment (security boundary)
 
@@ -500,8 +675,11 @@ invalid path cannot exist in memory:
 
 - relative to the scan root — never absolute, never a drive prefix;
 - `/`-separated, no empty segments, no `.` or `..` segments;
-- no backslash (a backslash is a legal Unix filename character, but it is how a
-  Windows-authored catalog would smuggle a second separator past a join);
+- held to that rule under **both** readings of a backslash. On Unix a backslash
+  is a character in a name (systemd writes `dev-disk-by\x2duuid.device`), and
+  a scan keeps it; on Windows it is a separator. A catalog travels between the
+  two, so its segments are checked split on `/` and on `\` alike, and no path
+  climbs on whichever machine joins it (D37);
 - no NUL.
 
 A catalog whose paths break the rule is refused whole — by `import`, and by
@@ -540,8 +718,8 @@ template; `chive config show` prints what is actually in effect.
 [policy.restore]
 # What restore does when the file it is about to rebuild is already there (D24).
 #   refuse    — leave it alone. The default, and D15 as written.
-#   backup    — copy the existing file to <dest>.chive-backup, then replace it.
-#   overwrite — replace without asking. The escape hatch.
+#   backup    — move the existing file to <dest>.chive-backup, then rebuild it.
+#   overwrite — replace it, keeping no copy. The escape hatch.
 overwrite = "refuse"
 
 [policy.catalog]
@@ -571,14 +749,27 @@ against whatever directory it runs in.
 
 A scan refuses (exit 3) rather than replace the catalog it would write over when:
 
-- the root does not resolve — it would otherwise scan as an empty catalog;
-- the existing catalog describes a different root — a second tree needs a
-  second store (`--config-dir`);
+- the root does not resolve, or is not a directory — it would otherwise scan
+  as an empty catalog;
+- the existing catalog describes a different root that is on this machine — a
+  second tree needs a second store (`--config-dir`);
+- the existing catalog describes a root that is **not** on this machine, and
+  the owner has not said `--adopt`;
 - the existing catalog cannot be read — it still holds the owner's marks, and
   a fresh catalog written over it would take every one of them.
 
 chive's own store is never cataloged, matched by its resolved path rather than
 its name.
+
+### The catalog follows its owner (D41)
+
+- `chive scan <dir> --adopt` takes over a catalog written for a directory that
+  is not on this machine — the one a new machine imported. The marks are kept,
+  the root becomes `<dir>`, and backed-up files not restored yet stay owed.
+- `import` refuses while this machine already has a catalog, and says how many
+  marks it holds. `--replace` is the owner saying so.
+- One command at a time changes a store. The commands that write hold a lock;
+  a second one is refused rather than left to write back what it read.
 
 ## Categories
 
@@ -640,9 +831,20 @@ two").
 ```toml
 [meta]
 root = "/home/user"          # scan root, resolved
-scanned_at = "2026-11-28T12:00:00+00:00"
+scanned_at = "2026-11-29T12:00:00+00:00"
 host = "desktop"
-next_seq = 2                 # the next mark's sequence number
+next_seq = 3                 # the next mark's sequence number
+
+# what the owner installed on purpose, as the managers listed it
+[[packages]]
+name = "ripgrep"
+kind = "system"
+manager = "dpkg"
+
+# what the last scan met and could not put in a state
+[[skipped]]
+path = "Private"
+why = "could not be read: Permission denied (os error 13)"
 
 # one entry per path
 [[files]]
@@ -651,11 +853,11 @@ state = "backed-up"
 decided_by = "chive"
 recipe = "checkout-repo"
 category = "code"
-present = true
 size = 2048
 modified = "2026-08-15T10:00:00Z"
 
 [files.args]
+branch = "main"
 file = "emacs/init.el"
 repo = "dotfiles"
 url = "https://example.com/me/dotfiles.git"
@@ -666,7 +868,7 @@ state = "backed-up"
 decided_by = "owner"
 recipe = "run-command"
 category = "document"
-present = true
+present = false                          # a recipe for a file that is not here
 size = 1048576
 modified = "2026-01-15T10:00:00Z"
 
@@ -678,7 +880,6 @@ path = "Pictures/photo.nef"
 state = "needs-backup"                   # a hole
 decided_by = "chive"
 category = "image"
-present = true
 size = 25000000
 modified = "2025-12-01T14:00:00Z"
 
@@ -688,11 +889,20 @@ install-package = "no package manager keeps files in a place like this"
 relink = "not a symbolic link"
 
 [[files]]
-path = ".gtkrc-2.0"
+path = ".venv/pyvenv.cfg"
+state = "not-needed"                     # not backed up, and left where it is
+decided_by = "owner"
+category = "config"
+size = 120
+modified = "2026-10-06T00:54:00Z"
+
+[[files]]
+path = ".old-profile"
 state = "not-needed"                     # a symlink to nothing
 decided_by = "chive"
-present = true
-size = 30
+removable = true                         # `chive clean` may delete it
+dead_link_to = "/nix/store/gone-profile"
+size = 23
 modified = "2026-10-06T00:54:00Z"
 
 # the owner's marks, in order. The newest `seq` for a path governs.
@@ -707,8 +917,14 @@ command = "cp /mnt/nas/thesis.pdf '{dest}'"
 
 [[marks]]
 seq = 1
+path = ".venv"                           # a folder: everything below it
+mark = "not-needed"
+
+[[marks]]
+seq = 2
 path = "Downloads/installer.apk"
 mark = "not-needed"
+removable = true
 ```
 
 File fields:
@@ -720,9 +936,17 @@ File fields:
 - `declined` (table of strings) — recipe name to why it declined. Only on a
   `needs-backup` entry, and empty when no recipe was asked (the owner or a rule
   decided first).
+- `removable` (boolean) — `chive clean` may delete the file. Only on a
+  `not-needed` entry; left out when false.
+- `dead_link_to` (string) — for a link chive found pointing at nothing, where
+  it pointed. Only on a `not-needed` entry.
+- `declaration` (string) — the declaration that decided the entry, as the
+  owner named it. Only where `decided_by = "declaration"`.
 - `category` (string) — absent when unclassified.
 - `present` (boolean) — whether the path exists on the machine that wrote this
-  catalog. `false` means a recipe is known for a file that is not there (#45).
+  catalog; left out when true. `false` means a recipe is known for a file that
+  is not there: one planned for a new machine (#45), or one that has gone
+  missing and is still owed (D38).
 - `size` (integer) — bytes, informational.
 - `modified` (string) — ISO 8601, informational.
 
@@ -734,6 +958,17 @@ Mark fields:
   `guess-first`, or `unmarked`.
 - `recipe`, `args` — on a `backed-up` mark, which must name a recipe. No other
   mark may carry one.
+- `removable` (boolean) — on a `not-needed` mark only.
+
+A `needs-backup` or `not-needed` mark speaks for its path and everything below
+it (D35).
+
+Skipped fields: `path` (string) — as the scan saw it, relative to the root,
+and not necessarily writable as a catalog path, or a description such as "the
+packages brew installed"; `why` (string). The list is replaced by each scan.
+
+Package fields: `name`, `kind`, `manager` (strings, all required). The list is
+replaced by each scan.
 
 An empty `files` or `marks` list is left out of the file rather than written as
 `marks = []`, so a mark can always be added by appending a `[[marks]]` table.
@@ -750,7 +985,7 @@ Global options: `--config-dir <dir>`, and `--declare <path-or-url>` (repeatable)
 ### chive scan
 
 ```bash
-chive scan <path> [--to <file>] [--ignore <name>...]
+chive scan <path> [--to <file>] [--ignore <name>...] [--forget-missing] [--adopt]
 ```
 
 Walks `<path>`, asks the library's recipes about each file, applies the owner's
@@ -758,29 +993,54 @@ rules and declarations, re-applies the owner's marks, and writes the catalog.
 With `--to`, the catalog is also written to that path — the archive is updated
 by the scan itself, not by a separate manual export (#44).
 
+`--forget-missing` drops backed-up entries whose file is gone instead of
+keeping them for `restore` (D38). `--adopt` takes over a catalog written for a
+directory that is not on this machine (D41).
+
 ```
 Scanned 8 files:
           3 backed up    (3 guessed by chive, 0 declared, 0 marked by you)
           4 need backup  (holes — `chive holes` says why)
           1 not needed   (0 marked by you, 0 by rule, 1 provably dead)
+            1 of them `chive clean` may remove; the rest are left where they are
+
+1 backed-up file is not here any more. `chive restore` rebuilds it, `chive status --missing` lists it, `chive scan --forget-missing` drops it.
+
+Recorded 42 installed packages (brew 35, cargo 7). `chive restore` installs the ones a machine lacks.
+
+Not accounted for (1) — in no state, and missing from the archive:
+  Private: could not be read: Permission denied (os error 13)
+
+Not looked inside, by name (`ignore` in config.toml): 3
+  node_modules x2  app/node_modules, lib/node_modules
+  .git x1  dotfiles/.git
 ```
+
+The last four paragraphs appear only when there is something to say.
 
 ### chive status
 
 ```bash
-chive status [--backed-up | --needs-backup | --not-needed]
+chive status [--backed-up | --needs-backup | --not-needed | --missing]
 ```
 
 Lists entries: state, who decided, category, path — with the recipe call under
-each backed-up file.
+each backed-up file, and whether `clean` may remove a file that is not needed.
+`--missing` lists the backed-up files that are not on this machine.
 
 ```
 not-needed   chive       -        .old-profile
+    a link to /nix/store/gone-profile, which is not there
+    `chive clean` may remove it
 backed-up    chive       -        .zshrc
     relink target={root}/dotfiles/zshrc
 backed-up    owner       document Documents/thesis.pdf
     run-command command=cp /mnt/nas/thesis.pdf '{dest}'
+not-needed   owner       -        Downloads/installer.apk
+    `chive clean` may remove it
 needs-backup chive       image    Pictures/photo.nef
+backed-up    chive       code     dotfiles/emacs/init.el
+    checkout-repo branch=main file=emacs/init.el repo=dotfiles url=https://example.com/me/dotfiles.git
 ```
 
 ### chive holes
@@ -792,12 +1052,14 @@ chive holes [--limit <n>]
 The work list (D23): every `needs-backup` entry, largest first. It says which
 recipes were considered and why each declined — first as a tally over every
 hole, then under each file. A hole the owner or a rule made says that instead.
+What the last scan could not account for is listed after the holes: a count
+that left it out would not be the count.
 
 ```
 2 holes (244.1 KB) — these need backing up, and nothing knows how yet
 
 Recipes considered, and why each declined:
-  checkout-repo          1  inside a git work tree, but git does not track it (untracked or ignored)
+  checkout-repo          1  inside a git work tree, but untracked: git has not been told about it
                          1  not inside a git work tree
   install-package        2  no package manager keeps files in a place like this
   relink                 2  not a symbolic link
@@ -806,15 +1068,15 @@ Recipes considered, and why each declined:
              checkout-repo: not inside a git work tree
              install-package: no package manager keeps files in a place like this
              relink: not a symbolic link
-        8 B  dotfiles/scratch.txt
-             checkout-repo: inside a git work tree, but git does not track it (untracked or ignored)
+        9 B  dotfiles/scratch.txt
+             checkout-repo: inside a git work tree, but untracked: git has not been told about it
              install-package: no package manager keeps files in a place like this
              relink: not a symbolic link
 
 Close a hole by saying how to back the file up, or that it is not needed:
   chive mark <path> backed-up --recipe <name> --arg <name>=<value>
   chive mark <path> backed-up --command '<shell command writing {dest}>'
-  chive mark <path> not-needed
+  chive mark <path> not-needed            (a folder speaks for everything in it)
 ```
 
 ### chive stats
@@ -834,12 +1096,16 @@ Catalog: 8 files
     relink                     1
     run-command                1
   not needed:                  2 ( 25.0%)
+    `chive clean` may remove     2
 ```
+
+Two more lines appear when they apply: how many backed-up files are not on
+this machine, and how many paths the last scan could not account for.
 
 ### chive mark / chive unmark
 
 ```bash
-chive mark <path> <backed-up|needs-backup|not-needed|guess-first> [--recipe <name>] [--arg <name>=<value>]... [--command '<shell>']
+chive mark <path> <backed-up|needs-backup|not-needed|guess-first> [--recipe <name>] [--arg <name>=<value>]... [--command '<shell>'] [--removable]
 chive unmark <path>
 ```
 
@@ -849,6 +1115,18 @@ Appends a mark and re-decides the path. See "The owner's marks".
 marked: Documents/thesis.pdf — backed-up
   now backed-up, decided by owner
   run-command command=cp /mnt/nas/thesis.pdf '{dest}'
+```
+
+```
+marked: Downloads/installer.apk — not-needed, removable
+  now not-needed, decided by owner
+  `chive clean` may remove it
+```
+
+```
+marked: Pictures — not-needed
+  a folder; of the 1 file(s) in it:
+          1 now not-needed, decided by owner
 ```
 
 ```
@@ -866,12 +1144,12 @@ See "Restore".
 chive clean [--dry-run] [--force]
 ```
 
-Removes `not-needed` files. Without `--force`, lists them and asks for
-confirmation. `--dry-run` lists them and stops.
+Removes the files that are `not-needed` and removable. Without `--force`, lists
+them and asks for confirmation. `--dry-run` lists them and stops.
 
 ```
 Would remove 2 file(s):
-  .old-profile
+  .old-profile  (a link to /nix/store/gone-profile, which is not there)
   Downloads/installer.apk
 ```
 
@@ -883,7 +1161,8 @@ chive library [show | fetch]
 
 `show` (the default) lists every recipe and manager in force, where each row
 came from, and whether this machine can carry it out. `fetch` clones or updates
-the declarations named by git URL.
+the declarations named by git URL; one pinned with `#<rev>` stays where it is
+pinned.
 
 ### chive config
 
@@ -904,10 +1183,12 @@ config directory.
 ### chive import
 
 ```bash
-chive import [--from <file>]
+chive import [--from <file>] [--replace] [--yes]
 ```
 
-Makes a catalog file this machine's catalog, marks included.
+Makes a catalog file this machine's catalog, marks included. It refuses while
+this machine already has one, unless `--replace` (D41). It lists the shell text
+the catalog carries and asks before going on, unless `--yes` (D40).
 
 ## Non-goals
 
@@ -916,12 +1197,23 @@ Makes a catalog file this machine's catalog, marks included.
 - Cloud sync of the catalog itself (user brings their own version control or storage).
 - The restore manager (periodic/triggered restore when files go missing). This is open question D2, deliberately not part of the MVP.
 - Deciding what "absent" means beyond "nothing is at the path" (D3, open).
+- Pinning a version. A restore installs a package as its repository has it
+  now, and checks out a branch as it is now — not as either was when scanned.
+- Uninstalling. The archive lists what the owner installed; a restore installs
+  what is missing and never removes what the archive does not mention.
 
 ## Platform support
 
 - Linux / NixOS
-- macOS
-- Windows
+- macOS — where the suite runs today.
+- Windows — intended, and unproven: the library has `cmd` variants for
+  `relink` and `run-command`, paths are stored `/`-separated, and nothing has
+  ever run there. There is no store lock on Windows.
+
+The built-in package manager rows follow each tool's documented output and
+flags. Only Homebrew has been run against the real tool since the rows were
+last changed; the container harness (`docker/integration`) is where the others
+meet theirs.
 
 ## Implementation note
 

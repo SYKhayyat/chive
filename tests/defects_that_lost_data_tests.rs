@@ -15,15 +15,14 @@ fn restore_does_not_write_outside_the_root_through_a_linked_directory() {
     env.put("keep.txt", "x");
     env.scan();
     env.symlink("link", &outside);
-    env.ok(&[
-        "mark",
+    // `chive mark` would refuse this path itself; a catalog edited by hand, or
+    // handed over by someone else, is how it gets in.
+    env.hand_mark(
         "link/new.txt",
-        "backed-up",
-        "--command",
-        "echo pwned > '{dest}'",
-    ]);
+        "mark = \"backed-up\"\nrecipe = \"run-command\"\n[marks.args]\ncommand = \"echo pwned > '{dest}'\"",
+    );
 
-    let out = env.exits(3, &["restore", "--yes", "link/new.txt"]);
+    let out = env.exits(3, &["restore", "--yes"]);
     assert!(
         !outside.join("new.txt").exists(),
         "restore wrote outside the root:\n{out}"

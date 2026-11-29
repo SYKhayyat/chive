@@ -22,7 +22,14 @@ pub const DECLARATION_FILE: &str = "chive.toml";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Declaration {
     Path(PathBuf),
-    Git(String),
+    /// A repository, and the commit, tag or branch to hold it at if the owner
+    /// named one (`<url>#<rev>`). A declaration can define a recipe that runs
+    /// anything, so what it says tomorrow is whoever controls the repository;
+    /// a pin makes it what the owner read today.
+    Git {
+        url: String,
+        rev: Option<String>,
+    },
 }
 
 impl Declaration {
@@ -34,7 +41,16 @@ impl Declaration {
                 .split_once(':')
                 .is_some_and(|(host, path)| host.contains('@') && !path.is_empty());
         if named.contains("://") || scp_like {
-            return Declaration::Git(named.to_string());
+            return match named.rsplit_once('#') {
+                Some((url, rev)) if !rev.is_empty() => Declaration::Git {
+                    url: url.to_string(),
+                    rev: Some(rev.to_string()),
+                },
+                _ => Declaration::Git {
+                    url: named.to_string(),
+                    rev: None,
+                },
+            };
         }
         let expanded = match named.strip_prefix("~/") {
             Some(rest) => home_dir()
@@ -83,10 +99,12 @@ pub fn load(store: &Store, declarations: &[String], runner: &dyn Runner) -> Resu
     for named in declarations {
         let file = match Declaration::parse(named) {
             Declaration::Path(p) => declaration_file(&p),
-            Declaration::Git(url) => {
-                let dir = Declaration::checkout_dir(store, &url);
+            Declaration::Git { url, rev } => {
+                // Keyed by the name as written, so the same repository held
+                // at two commits is two checkouts.
+                let dir = Declaration::checkout_dir(store, named);
                 if !dir.join(".git").exists() {
-                    clone(runner, &url, &dir)?;
+                    clone(runner, &url, rev.as_deref(), &dir)?;
                 }
                 dir.join(DECLARATION_FILE)
             }
@@ -107,52 +125,83 @@ pub fn load(store: &Store, declarations: &[String], runner: &dyn Runner) -> Resu
 pub fn fetch(store: &Store, declarations: &[String], runner: &dyn Runner) -> Result<Vec<String>> {
     let mut done = Vec::new();
     for named in declarations {
-        let Declaration::Git(url) = Declaration::parse(named) else {
+        let Declaration::Git { url, rev } = Declaration::parse(named) else {
             continue;
         };
-        let dir = Declaration::checkout_dir(store, &url);
-        if dir.join(".git").exists() {
-            let out = run_words(
-                runner,
-                &["git", "-C", &dir.to_string_lossy(), "pull", "--ff-only"],
-            )?;
-            if !out.success() {
-                return Err(Error::Library(format!(
-                    "could not update the declaration {url}: {}",
-                    out.stderr.trim()
-                )));
+        let dir = Declaration::checkout_dir(store, named);
+        if !dir.join(".git").exists() {
+            clone(runner, &url, rev.as_deref(), &dir)?;
+            done.push(format!("fetched {named}"));
+            continue;
+        }
+        let at = dir.to_string_lossy().into_owned();
+        let git = |args: &[&str]| -> Result<()> {
+            let mut argv = vec!["git", "-C", &at];
+            argv.extend_from_slice(args);
+            let out = run_words(runner, &argv)?;
+            if out.success() {
+                return Ok(());
             }
-            done.push(format!("updated {url}"));
-        } else {
-            clone(runner, &url, &dir)?;
-            done.push(format!("fetched {url}"));
+            Err(Error::Library(format!(
+                "could not update the declaration {named}: {}",
+                out.stderr.trim()
+            )))
+        };
+        match &rev {
+            // A pin is the point of a pin: fetching brings new history in and
+            // leaves the checkout where the owner put it.
+            Some(rev) => {
+                git(&["fetch", "--quiet", "--tags", "origin"])?;
+                git(&["checkout", "--quiet", "--detach", rev, "--"])?;
+                done.push(format!("{url} is held at {rev}"));
+            }
+            None => {
+                git(&["pull", "--ff-only"])?;
+                done.push(format!("updated {url}"));
+            }
         }
     }
     Ok(done)
 }
 
-fn clone(runner: &dyn Runner, url: &str, dir: &Path) -> Result<()> {
+fn clone(runner: &dyn Runner, url: &str, rev: Option<&str>, dir: &Path) -> Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).map_err(Error::Io)?;
     }
-    let out = run_words(
-        runner,
-        &[
-            "git",
-            "clone",
-            "--depth",
-            "1",
-            "--",
-            url,
-            &dir.to_string_lossy(),
-        ],
-    )
-    .map_err(|e| Error::Library(format!("could not fetch the declaration {url}: {e}")))?;
-    if !out.success() {
+    if rev.is_some_and(|r| r.starts_with('-')) {
         return Err(Error::Library(format!(
-            "could not fetch the declaration {url}: {}",
-            out.stderr.trim()
+            "the declaration {url} is pinned at {:?}, which git would read as an option",
+            rev.unwrap_or_default()
         )));
+    }
+    let at = dir.to_string_lossy().into_owned();
+    // A pinned commit may be anywhere in the history, so that clone is whole.
+    let argv: Vec<&str> = match rev {
+        Some(_) => vec!["git", "clone", "--quiet", "--", url, &at],
+        None => vec!["git", "clone", "--depth", "1", "--", url, &at],
+    };
+    let failed =
+        |why: &str| Error::Library(format!("could not fetch the declaration {url}: {why}"));
+    let out = run_words(runner, &argv).map_err(|e| failed(&e.to_string()))?;
+    if !out.success() {
+        return Err(failed(out.stderr.trim()));
+    }
+    if let Some(rev) = rev {
+        let out = run_words(
+            runner,
+            &[
+                "git", "-C", &at, "checkout", "--quiet", "--detach", rev, "--",
+            ],
+        )
+        .map_err(|e| failed(&e.to_string()))?;
+        if !out.success() {
+            // A checkout at the wrong commit must not be read as the pin.
+            let _ = std::fs::remove_dir_all(dir);
+            return Err(failed(&format!(
+                "it has no commit, tag or branch {rev:?}: {}",
+                out.stderr.trim()
+            )));
+        }
     }
     Ok(())
 }
@@ -195,6 +244,29 @@ mod source_tests {
     const ROW: &str = "[[manager]]\nname = \"corp\"\ninstall = [\"corp-get\", \"{package}\"]\n";
 
     #[test]
+    fn a_url_may_name_the_commit_to_hold_the_declaration_at() {
+        assert_eq!(
+            Declaration::parse("https://example.com/me/machine.git#v1.2"),
+            Declaration::Git {
+                url: "https://example.com/me/machine.git".into(),
+                rev: Some("v1.2".into())
+            }
+        );
+        assert_eq!(
+            Declaration::parse("git@example.com:me/machine.git"),
+            Declaration::Git {
+                url: "git@example.com:me/machine.git".into(),
+                rev: None
+            }
+        );
+        // A path is a path, whatever characters it holds.
+        assert_eq!(
+            Declaration::parse("/srv/decl#old/chive.toml"),
+            Declaration::Path("/srv/decl#old/chive.toml".into())
+        );
+    }
+
+    #[test]
     fn a_name_with_a_scheme_or_an_scp_host_is_a_git_url_and_anything_else_a_path() {
         for url in [
             "https://example.com/me/machine.git",
@@ -204,7 +276,10 @@ mod source_tests {
         ] {
             assert_eq!(
                 Declaration::parse(url),
-                Declaration::Git(url.into()),
+                Declaration::Git {
+                    url: url.into(),
+                    rev: None
+                },
                 "{url}"
             );
         }

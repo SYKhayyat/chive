@@ -6,28 +6,44 @@
 
 use std::path::{Path, PathBuf};
 
+mod a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests;
 mod a_declaration_outranks_what_chive_guesses_tests;
 mod a_home_directory_scan_finds_real_recipes_tests;
+mod a_mark_on_a_folder_speaks_for_everything_in_it_tests;
 mod a_recipe_resolves_on_the_machine_that_restores_tests;
+mod a_scan_accounts_for_every_file_it_meets_tests;
+mod an_archive_from_elsewhere_does_not_run_its_own_shell_text_unasked_tests;
+mod backed_up_means_the_file_would_really_come_back_tests;
 mod cli_tests;
 mod defects_that_lost_data_tests;
 mod fake_tools;
 mod harness;
 mod holes_say_which_recipes_declined_tests;
+mod installed_packages_are_part_of_the_archive_tests;
+mod not_needed_is_not_the_same_as_delete_it_tests;
 mod path_containment_tests;
 mod restore_plans_first_then_applies_tests;
+mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
 
 const DECLARED: &[&str] = &[
+    "a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests",
     "a_declaration_outranks_what_chive_guesses_tests",
     "a_home_directory_scan_finds_real_recipes_tests",
+    "a_mark_on_a_folder_speaks_for_everything_in_it_tests",
     "a_recipe_resolves_on_the_machine_that_restores_tests",
+    "a_scan_accounts_for_every_file_it_meets_tests",
+    "an_archive_from_elsewhere_does_not_run_its_own_shell_text_unasked_tests",
+    "backed_up_means_the_file_would_really_come_back_tests",
     "cli_tests",
     "defects_that_lost_data_tests",
     "holes_say_which_recipes_declined_tests",
+    "installed_packages_are_part_of_the_archive_tests",
+    "not_needed_is_not_the_same_as_delete_it_tests",
     "path_containment_tests",
     "restore_plans_first_then_applies_tests",
+    "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
 ];

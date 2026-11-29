@@ -10,6 +10,7 @@ fn a_home_with_holes(name: &str) -> Env {
     env.put("opt/unowned/data.bin", &"x".repeat(1024));
     env.put("repo/tracked.txt", "x");
     env.git_repo("repo");
+    env.publish("repo");
     env.put("repo/scratch.txt", "xx");
     env.scan();
     env
@@ -40,7 +41,7 @@ fn every_hole_records_why_each_recipe_declined_it() {
     let scratch = env.entry("repo/scratch.txt");
     assert_eq!(
         scratch.declined("checkout-repo"),
-        "inside a git work tree, but git does not track it (untracked or ignored)"
+        "inside a git work tree, but untracked: git has not been told about it"
     );
 
     let tracked = env.entry("repo/tracked.txt");
@@ -81,9 +82,7 @@ fn the_work_list_names_the_recipes_and_their_reasons_largest_hole_first() {
     assert!(at("Documents/thesis.pdf") < at("opt/unowned/data.bin"));
     assert!(at("opt/unowned/data.bin") < at("  repo/scratch.txt"));
     assert!(
-        out.contains(
-            "             checkout-repo: inside a git work tree, but git does not track it"
-        ),
+        out.contains("             checkout-repo: inside a git work tree, but untracked"),
         "{out}"
     );
     assert!(
@@ -105,6 +104,7 @@ fn a_hole_the_owner_or_a_rule_made_says_so_instead_of_listing_recipes() {
     env.put("photo.nef", "x");
     env.put("repo/tracked.txt", "x");
     env.git_repo("repo");
+    env.publish("repo");
     env.scan();
     env.ok(&["mark", "repo/tracked.txt", "needs-backup"]);
 
@@ -139,6 +139,7 @@ fn a_machine_with_no_holes_says_so() {
     let env = Env::new("holes_none");
     env.put("repo/a", "x");
     env.git_repo("repo");
+    env.publish("repo");
     env.scan();
     let out = env.ok(&["holes"]);
     assert!(out.starts_with("0 holes (0 B)"), "{out}");
@@ -177,7 +178,9 @@ fn status_lists_by_state_with_the_recipe_under_each_backed_up_file() {
 
     let all = env.ok(&["status"]);
     assert!(
-        all.contains("backed-up    chive       document repo/tracked.txt\n    checkout-repo file=tracked.txt repo=repo\n"),
+        all.contains(
+            "backed-up    chive       document repo/tracked.txt\n    checkout-repo branch="
+        ),
         "{all}"
     );
     assert!(

@@ -13,8 +13,51 @@ use crate::runner::{Runner, run_words};
 /// a home directory holds whole checkouts, and a process per file is the
 /// difference between a scan that finishes and one nobody waits for.
 struct Repo {
+    /// In the index: git has been told about these.
     tracked: HashSet<String>,
-    url: Option<String>,
+    /// Untracked and matched by an ignore rule. A directory ends in `/` and
+    /// stands for everything below it.
+    ignored: Ignored,
+    /// What a clone would bring, or why nothing says what it would.
+    pushed: std::result::Result<Pushed, String>,
+}
+
+#[derive(Default)]
+struct Ignored {
+    files: HashSet<String>,
+    dirs: Vec<String>,
+}
+
+impl Ignored {
+    fn holds(&self, file: &str) -> bool {
+        self.files.contains(file) || self.dirs.iter().any(|d| file.starts_with(d.as_str()))
+    }
+}
+
+/// The branch on a remote that this work tree follows. Its tree is what a
+/// clone of that branch produces, which is the only thing a recipe can promise.
+struct Pushed {
+    /// As git spells it, e.g. `origin/main`.
+    upstream: String,
+    url: String,
+    branch: String,
+    tree: HashSet<String>,
+    /// Paths whose work-tree content is not the pushed content.
+    changed: HashSet<String>,
+}
+
+/// Where one file stands with the repositories around it.
+pub enum Standing {
+    /// A clone brings it back exactly as it is.
+    Pushed(RecipeCall),
+    /// Git knows the file, but a clone would not bring this content back.
+    Short(String),
+    Untracked {
+        ignored: bool,
+    },
+    Outside,
+    /// A work tree is there and nothing could be learned from it.
+    Unknown(String),
 }
 
 pub struct GitProber<'a> {
@@ -41,54 +84,109 @@ impl<'a> GitProber<'a> {
     }
 
     pub fn ask(&self, abs: &Path) -> Answer {
+        Self::answer(self.standing(abs, true))
+    }
+
+    pub fn answer(standing: Standing) -> Answer {
+        match standing {
+            Standing::Pushed(call) => Answer::Claim(call),
+            Standing::Short(why) | Standing::Unknown(why) => Answer::Decline(why),
+            Standing::Outside => Answer::Decline("not inside a git work tree".into()),
+            Standing::Untracked { ignored: true } => Answer::Decline(
+                "inside a git work tree, and ignored by it (.gitignore): git will never hold it"
+                    .into(),
+            ),
+            Standing::Untracked { ignored: false } => Answer::Decline(
+                "inside a git work tree, but untracked: git has not been told about it".into(),
+            ),
+        }
+    }
+
+    /// `here` is whether the file is on disk. One that is not cannot differ
+    /// from what is pushed: the question is only whether a clone holds it.
+    pub fn standing(&self, abs: &Path, here: bool) -> Standing {
         let mut dir = abs.parent().map(Path::to_path_buf);
-        let mut saw_work_tree = false;
-        let mut unreadable: Option<PathBuf> = None;
+        let mut innermost: Option<Standing> = None;
         // A file a nested checkout does not track may still be tracked by the
         // repository around it, so the walk continues past a miss.
         while let Some(root) = dir.as_deref().and_then(|d| self.nearest_work_tree(d)) {
-            saw_work_tree = true;
             if !self.has_git {
-                return Answer::Decline(
+                return Standing::Unknown(
                     "inside a git work tree, but git is not on this machine to ask".into(),
                 );
             }
-            match self.tracks(&root, abs) {
-                Some(Some((file, url))) => return self.claim(&root, file, url),
-                Some(None) => {}
-                None => unreadable = Some(root.clone()),
+            match self.in_repo(&root, abs, here) {
+                found @ (Standing::Pushed(_) | Standing::Short(_)) => return found,
+                miss => {
+                    innermost.get_or_insert(miss);
+                }
             }
             dir = root.parent().map(Path::to_path_buf);
         }
-        Answer::Decline(match (saw_work_tree, unreadable) {
-            (false, _) => "not inside a git work tree".into(),
-            (true, Some(repo)) => format!(
-                "inside a git work tree, but git could not list what {} tracks",
-                repo.display()
-            ),
-            (true, None) => {
-                "inside a git work tree, but git does not track it (untracked or ignored)".into()
-            }
-        })
+        innermost.unwrap_or(Standing::Outside)
     }
 
-    fn claim(&self, repo_root: &Path, file: String, url: Option<String>) -> Answer {
+    fn in_repo(&self, repo_root: &Path, abs: &Path, here: bool) -> Standing {
+        if !self.repos.borrow().contains_key(repo_root) {
+            let listed = self.list(repo_root);
+            self.repos
+                .borrow_mut()
+                .insert(repo_root.to_path_buf(), listed);
+        }
+        let repos = self.repos.borrow();
+        let (Some(Some(repo)), Ok(file)) = (
+            repos.get(repo_root),
+            abs.strip_prefix(repo_root).map(portable),
+        ) else {
+            return Standing::Unknown(format!(
+                "inside a git work tree, but git could not list what {} tracks",
+                repo_root.display()
+            ));
+        };
+        let known = repo.tracked.contains(&file)
+            || repo.pushed.as_ref().is_ok_and(|p| p.tree.contains(&file));
+        if !known {
+            return Standing::Untracked {
+                ignored: repo.ignored.holds(&file),
+            };
+        }
+        let pushed = match &repo.pushed {
+            Ok(pushed) => pushed,
+            Err(why) => return Standing::Short(why.clone()),
+        };
+        if !pushed.tree.contains(&file) {
+            return Standing::Short(format!(
+                "git tracks it, but it is not in any commit pushed to {}",
+                pushed.upstream
+            ));
+        }
+        if here && pushed.changed.contains(&file) {
+            return Standing::Short(format!(
+                "git tracks it, but it differs from what is pushed to {} \
+                 (uncommitted or unpushed changes)",
+                pushed.upstream
+            ));
+        }
         let Ok(rel) = repo_root.strip_prefix(self.scan_root) else {
-            return Answer::Decline(format!(
+            return Standing::Short(format!(
                 "tracked by the repository at {}, which is above the scanned tree; \
                  a restore could not put that repository anywhere",
                 repo_root.display()
             ));
         };
-        let repo = match rel.to_string_lossy().replace('\\', "/") {
+        let repo_arg = match portable(rel) {
             empty if empty.is_empty() => ".".to_string(),
             below => below,
         };
-        let mut call = RecipeCall::new(&self.recipe, [("repo", repo), ("file", file)]);
-        if let Some(url) = url {
-            call.args.insert("url".into(), url);
-        }
-        Answer::Claim(call)
+        Standing::Pushed(RecipeCall::new(
+            &self.recipe,
+            [
+                ("repo", repo_arg),
+                ("file", file),
+                ("url", pushed.url.clone()),
+                ("branch", pushed.branch.clone()),
+            ],
+        ))
     }
 
     fn nearest_work_tree(&self, dir: &Path) -> Option<PathBuf> {
@@ -116,51 +214,131 @@ impl<'a> GitProber<'a> {
         found
     }
 
-    /// `None`: git would not list this work tree. `Some(None)`: it does not
-    /// track `abs`. `Some(Some(..))`: it does, with the file's path in the
-    /// repository and the origin URL if there is one.
-    fn tracks(&self, repo_root: &Path, abs: &Path) -> Option<Option<(String, Option<String>)>> {
-        if !self.repos.borrow().contains_key(repo_root) {
-            let listed = self.list(repo_root);
-            self.repos
-                .borrow_mut()
-                .insert(repo_root.to_path_buf(), listed);
-        }
-        let repos = self.repos.borrow();
-        let repo = repos.get(repo_root)?.as_ref()?;
-        let file = abs
-            .strip_prefix(repo_root)
-            .ok()?
-            .to_string_lossy()
-            .replace('\\', "/");
-        Some(
-            repo.tracked
-                .contains(&file)
-                .then(|| (file, repo.url.clone())),
-        )
+    fn git(&self, at: &str, args: &[&str]) -> Option<String> {
+        let mut argv = vec!["git", "-C", at];
+        argv.extend_from_slice(args);
+        run_words(self.runner, &argv)
+            .ok()
+            .filter(|out| out.success())
+            .map(|out| out.stdout)
     }
 
     fn list(&self, repo_root: &Path) -> Option<Repo> {
         let at = repo_root.to_str()?;
-        let listed = run_words(self.runner, &["git", "-C", at, "ls-files", "-z"]).ok()?;
-        if !listed.success() {
-            return None;
+        let tracked = nul_separated(&self.git(at, &["ls-files", "-z"])?);
+        let mut ignored = Ignored::default();
+        let others = self.git(
+            at,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        );
+        for path in nul_separated(&others.unwrap_or_default()) {
+            if path.ends_with('/') {
+                ignored.dirs.push(path);
+            } else {
+                ignored.files.insert(path);
+            }
         }
-        let tracked = listed
-            .stdout
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .map(str::to_string)
+        Some(Repo {
+            tracked,
+            ignored,
+            pushed: self.pushed(at),
+        })
+    }
+
+    fn pushed(&self, at: &str) -> std::result::Result<Pushed, String> {
+        let remotes: Vec<String> = self
+            .git(at, &["remote"])
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
             .collect();
-        let url = run_words(
-            self.runner,
-            &["git", "-C", at, "remote", "get-url", "origin"],
-        )
-        .ok()
-        .filter(|out| out.success())
-        .map(|out| out.stdout.trim().to_string())
-        .filter(|url| !url.is_empty());
-        Some(Repo { tracked, url })
+        if remotes.is_empty() {
+            return Err(
+                "git tracks it, but the repository has no remote: a clone on another \
+                 machine would have nowhere to come from"
+                    .into(),
+            );
+        }
+        // The branch being worked on, else the remote's own default: either
+        // names a commit the remote is known to hold.
+        let upstream = self
+            .git(
+                at,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
+            )
+            .or_else(|| {
+                self.git(
+                    at,
+                    &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+                )
+            })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "git tracks it, but the branch being worked on follows no branch on a \
+                 remote, so nothing says which pushed commit holds it (push it with \
+                 `git push -u`)"
+                    .to_string()
+            })?;
+        let remote = remotes
+            .iter()
+            .filter(|r| upstream.starts_with(&format!("{r}/")))
+            .max_by_key(|r| r.len())
+            .ok_or_else(|| format!("git tracks it, but {upstream} is not on any remote"))?;
+        let branch = upstream[remote.len() + 1..].to_string();
+        let url = self
+            .git(at, &["remote", "get-url", remote])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("git tracks it, but the remote `{remote}` has no URL"))?;
+        let tree = self
+            .git(at, &["ls-tree", "-r", "-z", "--name-only", &upstream])
+            .ok_or_else(|| format!("git tracks it, but git could not read {upstream}"))?;
+        let changed = self
+            .git(
+                at,
+                &["diff", "--name-only", "--no-renames", "-z", &upstream, "--"],
+            )
+            .ok_or_else(|| {
+                format!("git tracks it, but git could not compare the work tree with {upstream}")
+            })?;
+        Ok(Pushed {
+            upstream,
+            url,
+            branch,
+            tree: nul_separated(&tree),
+            changed: nul_separated(&changed),
+        })
+    }
+}
+
+fn nul_separated(text: &str) -> HashSet<String> {
+    text.split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A path as a catalog spells it: `/`-separated on every platform.
+fn portable(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
     }
 }
 
@@ -180,20 +358,38 @@ mod git_prober_tests {
         p
     }
 
-    /// A git that tracks `files` in every work tree and has `url` as origin.
+    /// A git whose every work tree tracks `files`, all of them pushed to
+    /// `origin/main` at `url` and unchanged. No `url` means no remote at all.
     fn git(files: &'static [&'static str], url: Option<&'static str>) -> Mock {
+        git_with(files, files, &[], url)
+    }
+
+    fn git_with(
+        tracked: &'static [&'static str],
+        pushed: &'static [&'static str],
+        changed: &'static [&'static str],
+        url: Option<&'static str>,
+    ) -> Mock {
         let mut mock = Mock::with_programs(&["git"]);
         mock.on_run(move |argv| {
-            if argv.iter().any(|a| a == "ls-files") {
-                Some(Output::ok(&files.join("\0")))
-            } else if argv.iter().any(|a| a == "remote") {
-                Some(match url {
-                    Some(u) => Output::ok(&format!("{u}\n")),
-                    None => Output::failed(2, "error: No such remote 'origin'"),
-                })
+            let has = |word: &str| argv.iter().any(|a| a == word);
+            Some(if has("ls-files") && has("--others") {
+                Output::ok("junk.log\0out/\0")
+            } else if has("ls-files") {
+                Output::ok(&tracked.join("\0"))
+            } else if has("get-url") {
+                Output::ok(&format!("{}\n", url?))
+            } else if has("remote") {
+                Output::ok(if url.is_some() { "origin\n" } else { "" })
+            } else if has("rev-parse") {
+                Output::ok("origin/main\n")
+            } else if has("ls-tree") {
+                Output::ok(&pushed.join("\0"))
+            } else if has("diff") {
+                Output::ok(&changed.join("\0"))
             } else {
-                None
-            }
+                return None;
+            })
         });
         mock
     }
@@ -212,29 +408,61 @@ mod git_prober_tests {
         }
     }
 
+    const URL: Option<&str> = Some("https://example.com/d.git");
+
     #[test]
-    fn a_tracked_file_is_claimed_with_its_repository_file_and_origin() {
+    fn a_pushed_file_is_claimed_with_its_repository_file_url_and_branch() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         repo_at(&root, "dotfiles");
         let f = touch(&root, "dotfiles/nested/deep.toml");
-        let mock = git(&["nested/deep.toml"], Some("https://example.com/d.git"));
+        let mock = git(&["nested/deep.toml"], URL);
         let call = claim(GitProber::new("checkout-repo", &mock, &root).ask(&f));
         assert_eq!(call.recipe, "checkout-repo");
         assert_eq!(call.args["repo"], "dotfiles");
         assert_eq!(call.args["file"], "nested/deep.toml");
         assert_eq!(call.args["url"], "https://example.com/d.git");
+        assert_eq!(call.args["branch"], "main");
     }
 
     #[test]
-    fn a_repository_with_no_origin_is_claimed_without_a_url() {
+    fn a_repository_with_no_remote_claims_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         repo_at(&root, "proj");
         let f = touch(&root, "proj/a");
         let mock = git(&["a"], None);
-        let call = claim(GitProber::new("checkout-repo", &mock, &root).ask(&f));
-        assert!(!call.args.contains_key("url"));
+        let why = decline(GitProber::new("checkout-repo", &mock, &root).ask(&f));
+        assert!(why.contains("has no remote"), "{why}");
+    }
+
+    #[test]
+    fn a_tracked_file_a_clone_would_not_bring_back_as_it_is_says_which_way_it_falls_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        repo_at(&root, "proj");
+        let local = touch(&root, "proj/local");
+        let edited = touch(&root, "proj/edited");
+        let mock = git_with(&["local", "edited"], &["edited"], &["edited"], URL);
+        let prober = GitProber::new("checkout-repo", &mock, &root);
+        assert!(decline(prober.ask(&local)).contains("not in any commit pushed to origin/main"));
+        assert!(decline(prober.ask(&edited)).contains("differs from what is pushed"));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_still_claimed_while_the_pushed_branch_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        repo_at(&root, "proj");
+        // git reports a deleted file as changed and no longer lists it.
+        let mock = git_with(&[], &["gone"], &["gone"], URL);
+        let prober = GitProber::new("checkout-repo", &mock, &root);
+        let gone = root.join("proj/gone");
+        assert!(matches!(prober.standing(&gone, false), Standing::Pushed(_)));
+        assert!(matches!(
+            prober.standing(&root.join("proj/never"), false),
+            Standing::Untracked { .. }
+        ));
     }
 
     #[test]
@@ -243,7 +471,7 @@ mod git_prober_tests {
         let root = dir.path().canonicalize().unwrap();
         repo_at(&root, "");
         let f = touch(&root, "a");
-        let mock = git(&["a"], None);
+        let mock = git(&["a"], URL);
         let call = claim(GitProber::new("checkout-repo", &mock, &root).ask(&f));
         assert_eq!(call.args["repo"], ".");
     }
@@ -254,11 +482,15 @@ mod git_prober_tests {
         let root = dir.path().canonicalize().unwrap();
         repo_at(&root, "proj");
         let untracked = touch(&root, "proj/scratch.txt");
+        let ignored_file = touch(&root, "proj/junk.log");
+        let ignored_dir = touch(&root, "proj/out/deep/a.o");
         let loose = touch(&root, "loose/notes.txt");
 
-        let mock = git(&["a"], None);
+        let mock = git(&["a"], URL);
         let prober = GitProber::new("checkout-repo", &mock, &root);
-        assert!(decline(prober.ask(&untracked)).contains("does not track it"));
+        assert!(decline(prober.ask(&untracked)).contains("untracked"));
+        assert!(decline(prober.ask(&ignored_file)).contains("ignored"));
+        assert!(decline(prober.ask(&ignored_dir)).contains("ignored"));
         assert_eq!(decline(prober.ask(&loose)), "not inside a git work tree");
 
         let no_git = Mock::default();
@@ -278,7 +510,7 @@ mod git_prober_tests {
         repo_at(&outer, "");
         let f = touch(&outer, "sub/a");
         let scan_root = outer.join("sub");
-        let mock = git(&["sub/a"], None);
+        let mock = git(&["sub/a"], URL);
         let why = decline(GitProber::new("checkout-repo", &mock, &scan_root).ask(&f));
         assert!(why.contains("above the scanned tree"), "{why}");
     }
@@ -291,15 +523,15 @@ mod git_prober_tests {
         let files: Vec<PathBuf> = (0..40)
             .map(|i| touch(&root, &format!("proj/d{}/f{i}", i % 4)))
             .collect();
-        let mock = git(&["d0/f0"], None);
+        let mock = git(&["d0/f0"], URL);
         let prober = GitProber::new("checkout-repo", &mock, &root);
         for f in &files {
             prober.ask(f);
         }
         assert_eq!(
             mock.recorded().len(),
-            2,
-            "one ls-files and one remote lookup, not one per file: {:?}",
+            7,
+            "a fixed handful of questions per work tree, not one per file: {:?}",
             mock.recorded()
         );
     }

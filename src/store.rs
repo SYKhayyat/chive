@@ -57,6 +57,54 @@ impl Store {
     pub fn ensure(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)
     }
+
+    /// Take the store for one command that changes it. A command reads the
+    /// catalog, changes it, and writes it back whole; two of them at once
+    /// each write back what they read, and the second erases what the first
+    /// recorded. The lock is released when the guard is dropped, or when the
+    /// process dies.
+    pub fn lock(&self) -> crate::error::Result<StoreLock> {
+        use crate::error::Error;
+        self.ensure().map_err(Error::Io)?;
+        let path = self.dir.join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(Error::Io)?;
+        if !try_lock(&file) {
+            return Err(Error::Refused(format!(
+                "another chive is at work on {} (it holds {}). Wait for it to finish, then \
+                 run this again",
+                self.dir.display(),
+                path.display()
+            )));
+        }
+        Ok(StoreLock { _file: file })
+    }
+}
+
+const LOCK_FILE: &str = ".lock";
+
+/// Held for as long as a command may change the store.
+#[derive(Debug)]
+pub struct StoreLock {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+fn try_lock(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: the descriptor belongs to `file`, which outlives the call, and
+    // `flock` touches no memory.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// No advisory lock is taken where there is no `flock`.
+#[cfg(not(unix))]
+fn try_lock(_file: &std::fs::File) -> bool {
+    true
 }
 
 /// The default config directory (`~/.config/chive` on Unix; `%APPDATA%`-style
@@ -89,6 +137,18 @@ mod store_tests {
             s.default_catalog_file(),
             PathBuf::from("/tmp/chive-s/catalog.toml")
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_store_is_held_by_one_command_at_a_time() {
+        let base = tempfile::tempdir().unwrap();
+        let s = Store::at(base.path().join("chive"));
+        let held = s.lock().unwrap();
+        let second = s.lock().unwrap_err().to_string();
+        assert!(second.contains("another chive is at work"), "{second}");
+        drop(held);
+        s.lock().unwrap();
     }
 
     #[test]
