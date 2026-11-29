@@ -511,8 +511,8 @@ fn record(app: &App, library: &Library, mark: Mark) -> Result<Catalog> {
     catalog::validate_path(&path)?;
     if let Some(why) = app.never_cataloged(&catalog, &path)? {
         return Err(Error::Refused(format!(
-            "{path} is {why}, which chive never catalogs; a mark there would change \
-             nothing, so none was recorded"
+            "{path} is {why}; chive never catalogs it, so a mark there would change \
+             nothing and none was recorded"
         )));
     }
     catalog.record(mark)?;

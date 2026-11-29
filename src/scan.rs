@@ -113,7 +113,7 @@ impl<'a> Scanner<'a> {
                     continue;
                 }
             };
-            if let Some(e) = self.entry_for(root, &rel, governing.get(rel.as_str()).copied())? {
+            if let Some(e) = self.decide(root, &rel, governing.get(rel.as_str()).copied())? {
                 out.files.push(e);
             }
             walked.insert(rel);
@@ -135,9 +135,9 @@ impl<'a> Scanner<'a> {
             if let Some(why) = self.never_cataloged(root, path) {
                 out.unrecorded.push(Unrecorded {
                     path: path.to_string(),
-                    why: format!("{how}, but it is {why}, which is never cataloged"),
+                    why: format!("{how}, but it is {why}; it is never cataloged"),
                 });
-            } else if let Some(e) = self.entry_for(root, path, governing.get(path).copied())? {
+            } else if let Some(e) = self.decide(root, path, governing.get(path).copied())? {
                 out.files.push(e);
             }
             walked.insert(path.to_string());
@@ -164,6 +164,13 @@ impl<'a> Scanner<'a> {
         if self.never_cataloged(root, rel).is_some() {
             return Ok(None);
         }
+        self.decide(root, rel, mark)
+    }
+
+    /// [`Scanner::entry_for`], for a path already known to be one a catalog
+    /// may hold: the walk only reaches such paths, and asking again for every
+    /// file of a home directory is an lstat each.
+    fn decide(&self, root: &Path, rel: &str, mark: Option<&Mark>) -> Result<Option<FileEntry>> {
         let abs = root.join(rel);
         let seen = see(&abs);
         let category = classify(rel);
@@ -255,8 +262,8 @@ impl<'a> Scanner<'a> {
 }
 
 /// Why `rel` is never cataloged whoever speaks for it, or `None`: it is inside
-/// one of `skip_dirs` (chive's own store), or inside a directory the ignore
-/// list names.
+/// one of `skip_dirs` (chive's own store), inside a directory the ignore list
+/// names, or is itself a directory — an entry is one file.
 pub fn never_cataloged(
     config: &Config,
     extra_ignore: &[String],
@@ -270,10 +277,16 @@ pub fn never_cataloged(
     }
     let mut directories: Vec<&str> = rel.split('/').collect();
     directories.pop();
-    directories
+    if let Some(name) = directories
         .into_iter()
         .find(|name| is_ignored_name(config, extra_ignore, name))
-        .map(|name| format!("inside an ignored directory (`{name}`)"))
+    {
+        return Some(format!("inside an ignored directory (`{name}`)"));
+    }
+    // An lstat: a link to a directory is a link, and a link is a file.
+    std::fs::symlink_metadata(&abs)
+        .is_ok_and(|m| m.is_dir())
+        .then(|| "a directory, and an entry is one file".to_string())
 }
 
 fn is_ignored_name(config: &Config, extra_ignore: &[String], name: &str) -> bool {

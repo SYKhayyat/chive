@@ -275,3 +275,32 @@ fn marking_needs_a_catalog_to_mark_in() {
     let out = env.exits(4, &["mark", "a", "not-needed"]);
     assert!(out.contains("no catalog found"), "{out}");
 }
+
+/// An entry is one file. A directory given an entry was counted as a file by
+/// every view, and `clean` failed on it at every run.
+#[test]
+fn a_mark_names_one_file_and_a_directory_is_not_one() {
+    let env = Env::new("mark_directory");
+    env.put("Downloads/a.iso", "x");
+    env.scan();
+    let before = env.catalog_text();
+
+    let out = env.exits(3, &["mark", "Downloads", "not-needed"]);
+    assert!(out.contains("a directory"), "{out}");
+    assert_eq!(env.catalog_text(), before, "a refused mark leaves no trace");
+
+    // The same said by hand, and by a declaration.
+    let mut text = before.clone();
+    text.push_str("\n[[marks]]\nseq = 0\npath = \"Downloads\"\nmark = \"not-needed\"\n");
+    std::fs::write(env.catalog_file(), text).unwrap();
+    let out = env.scan();
+    assert!(env.find_entry("Downloads").is_none(), "{out}");
+    assert!(
+        out.contains("Downloads") && out.contains("a directory"),
+        "{out}"
+    );
+    assert!(out.contains("Scanned 1 files"), "{out}");
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("nothing to remove"), "{out}");
+    assert!(env.has("Downloads/a.iso"));
+}
