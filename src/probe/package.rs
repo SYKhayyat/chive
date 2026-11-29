@@ -4,8 +4,8 @@
 //! Asking is best effort and never fatal: a manager whose program is missing or
 //! whose answer cannot be read is passed over.
 
-use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -42,6 +42,15 @@ enum Way {
     },
 }
 
+/// How a manager says which of a package's files no longer match what the
+/// package ships. Asked once per package.
+struct Verify {
+    argv: Vec<String>,
+    changed: Regex,
+    installed: bool,
+    seen: RefCell<HashMap<String, HashSet<PathBuf>>>,
+}
+
 struct Asker {
     name: String,
     kind: String,
@@ -50,6 +59,7 @@ struct Asker {
     /// Whether the program this manager answers through is on PATH. Looked up
     /// once per scan, never per file.
     installed: bool,
+    verify: Option<Verify>,
 }
 
 pub struct PackageProber<'a> {
@@ -83,7 +93,9 @@ impl<'a> PackageProber<'a> {
         })
     }
 
-    pub fn ask(&self, abs: &Path) -> Answer {
+    /// `here` is whether the file is on disk. One that is not cannot have been
+    /// edited, so the only question is which package would put it back.
+    pub fn ask(&self, abs: &Path, here: bool) -> Answer {
         let mut asked: Vec<&str> = Vec::new();
         let mut not_installed: Vec<&str> = Vec::new();
         for a in &self.askers {
@@ -115,6 +127,14 @@ impl<'a> PackageProber<'a> {
                 }
             };
             if let Some(package) = package {
+                if here && self.differs_from_shipped(a, &package, abs) {
+                    return Answer::Decline(format!(
+                        "the package {package} ({}) owns it, but it differs from what the \
+                         package ships: installing {package} again would not bring this \
+                         file back as it is",
+                        a.name
+                    ));
+                }
                 return Answer::Claim(RecipeCall::new(
                     &self.recipe,
                     [
@@ -140,6 +160,39 @@ impl<'a> PackageProber<'a> {
         } else {
             "no package manager keeps files in a place like this".to_string()
         })
+    }
+
+    fn differs_from_shipped(&self, asker: &Asker, package: &str, abs: &Path) -> bool {
+        let Some(verify) = asker.verify.as_ref().filter(|v| v.installed) else {
+            return false;
+        };
+        if !verify.seen.borrow().contains_key(package) {
+            let argv: Vec<String> = verify
+                .argv
+                .iter()
+                .map(|a| a.replace("{package}", package))
+                .collect();
+            // No success check: `rpm -V` exits non-zero exactly when it has
+            // something to report.
+            let changed = match self.runner.run(&argv) {
+                Ok(out) => out
+                    .stdout
+                    .lines()
+                    .filter_map(|line| capture(&verify.changed, line))
+                    .map(PathBuf::from)
+                    .collect(),
+                Err(_) => HashSet::new(),
+            };
+            verify
+                .seen
+                .borrow_mut()
+                .insert(package.to_string(), changed);
+        }
+        verify
+            .seen
+            .borrow()
+            .get(package)
+            .is_some_and(|changed| changed.contains(abs))
     }
 
     fn probe(&self, argv: &[String], name_match: &Regex, abs: &Path) -> Option<String> {
@@ -265,6 +318,15 @@ fn compile(m: &Manager, runner: &dyn Runner, home: Option<&Path>) -> Result<Opti
         way,
         territory,
         installed: m.probe_program().is_none_or(|p| runner.has_program(p)),
+        verify: match (&m.changed, &m.changed_match) {
+            (Some(argv), Some(pattern)) => Some(Verify {
+                installed: argv.first().is_some_and(|p| runner.has_program(p)),
+                argv: argv.clone(),
+                changed: regex(pattern)?,
+                seen: RefCell::default(),
+            }),
+            _ => None,
+        },
     }))
 }
 
@@ -279,7 +341,7 @@ mod package_prober_tests {
         let lib = Library::builtin().unwrap();
         PackageProber::new(&lib, "install-package", mock, Some(Path::new(HOME)), os)
             .unwrap()
-            .ask(Path::new(abs))
+            .ask(Path::new(abs), true)
     }
 
     fn claim(answer: Answer) -> RecipeCall {
@@ -334,6 +396,55 @@ mod package_prober_tests {
             assert_eq!(call.args["package"], "coreutils", "{name}");
             assert_eq!(call.args["kind"], "system", "{name}");
             assert_eq!(call.args["manager"], name);
+        }
+    }
+
+    #[test]
+    fn a_file_that_no_longer_matches_what_its_package_ships_is_not_claimed() {
+        // `dpkg --verify` and `rpm -V` print one line per file that fails a
+        // check: nine flags, an optional attribute letter, the path. The
+        // third flag is `5` when the content differs; a line for a changed
+        // mode or timestamp alone is not about content.
+        for (program, verify) in [("dpkg", "dpkg"), ("rpm", "rpm")] {
+            let mut mock = Mock::with_programs(&[program]);
+            mock.on_run(move |argv| {
+                let verifying = argv.iter().any(|a| a == "--verify" || a == "-V");
+                Some(if verifying {
+                    Output::failed(1, "").with_stdout(
+                        "??5?????? c /etc/ssh/sshd_config\n\
+                         .M.......   /usr/bin/ssh-agent\n\
+                         missing     /usr/share/doc/openssh/README\n",
+                    )
+                } else if program == "dpkg" {
+                    Output::ok("openssh: /x\n")
+                } else {
+                    Output::ok("openssh")
+                })
+            });
+            let prober = PackageProber::new(
+                &Library::builtin().unwrap(),
+                "install-package",
+                &mock,
+                None,
+                Os::Linux,
+            )
+            .unwrap();
+            let why = decline(prober.ask(Path::new("/etc/ssh/sshd_config"), true));
+            assert!(
+                why.contains("differs from what the package ships"),
+                "{verify}: {why}"
+            );
+            claim(prober.ask(Path::new("/usr/bin/ssh-agent"), true));
+            claim(prober.ask(Path::new("/usr/bin/ssh"), true));
+            // A file that is gone cannot have been edited: the package still
+            // puts it back.
+            claim(prober.ask(Path::new("/etc/ssh/sshd_config"), false));
+            let verifies = mock
+                .recorded()
+                .iter()
+                .filter(|c| c.contains("--verify") || c.contains(" -V "))
+                .count();
+            assert_eq!(verifies, 1, "{verify}: once per package");
         }
     }
 
@@ -399,13 +510,13 @@ mod package_prober_tests {
         )
         .unwrap();
 
-        let rg = claim(prober.ask(Path::new("/home/u/.cargo/bin/rg")));
+        let rg = claim(prober.ask(Path::new("/home/u/.cargo/bin/rg"), true));
         assert_eq!(rg.args["package"], "ripgrep");
         assert_eq!(rg.args["kind"], "cargo");
-        let fd = claim(prober.ask(Path::new("/home/u/.cargo/bin/fd")));
+        let fd = claim(prober.ask(Path::new("/home/u/.cargo/bin/fd"), true));
         assert_eq!(fd.args["package"], "fd-find");
 
-        let why = decline(prober.ask(Path::new("/home/u/.cargo/bin/ht")));
+        let why = decline(prober.ask(Path::new("/home/u/.cargo/bin/ht"), true));
         assert_eq!(
             why, "no package owns it (asked cargo)",
             "a crate installed from a path is not installable by name"
@@ -481,11 +592,11 @@ install = ["corp-get", "{package}"]
             Os::MacOs,
         )
         .unwrap();
-        let call = claim(prober.ask(Path::new("/home/u/corp/bin/widget")));
+        let call = claim(prober.ask(Path::new("/home/u/corp/bin/widget"), true));
         assert_eq!(call.args["package"], "widget");
         assert_eq!(call.args["manager"], "corp");
         assert_eq!(mock.recorded(), ["corp-query /home/u/corp/bin/widget"]);
-        decline(prober.ask(Path::new("/home/u/elsewhere/widget")));
+        decline(prober.ask(Path::new("/home/u/elsewhere/widget"), true));
         assert_eq!(mock.recorded().len(), 1, "outside its territory: not asked");
     }
 }

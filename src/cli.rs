@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
-use crate::app::App;
+use crate::app::{App, ScanOptions};
 use crate::catalog::{self, Catalog};
 use crate::clean;
 use crate::config::{Config, Overwrite};
 use crate::error::{Error, Result};
 use crate::library::{self, Library, Os, call_mismatch, os_matches};
 use crate::mark::{Mark, MarkKind};
-use crate::model::{DecidedBy, RecipeCall, State};
+use crate::model::{DecidedBy, Decision, RecipeCall, State};
 use crate::restore::{self, Fate, Outcome, Plan};
 use crate::store::Store;
 
@@ -38,26 +38,37 @@ pub struct Cli {
 enum Command {
     /// Walk a directory and record which backup state every file is in.
     Scan {
-        /// The directory to scan (usually `~/`).
+        /// The directory to scan.
         path: PathBuf,
-        /// Extra directory names to skip, beyond the config ignore list.
+        /// Directory names to skip, beyond the ones in config.toml.
         #[arg(long)]
         ignore: Vec<String>,
-        /// Also write the catalog here, so the archive is current after a scan.
+        /// Also write the catalog to this file.
         #[arg(long)]
         to: Option<PathBuf>,
+        /// Drop backed-up files that are gone, instead of keeping their
+        /// recipes for `chive restore`.
+        #[arg(long)]
+        forget_missing: bool,
+        /// Take over a catalog written for a directory that is not on this
+        /// machine, keeping its marks: this is where that tree lives now.
+        #[arg(long)]
+        adopt: bool,
     },
     /// List files and their backup state.
     Status {
-        /// Only files something knows how to rebuild.
-        #[arg(long, conflicts_with_all = ["needs_backup", "not_needed"])]
+        /// Only the files that are backed up.
+        #[arg(long, conflicts_with_all = ["needs_backup", "not_needed", "missing"])]
         backed_up: bool,
-        /// Only holes: files that need backing up and nothing knows how.
-        #[arg(long, conflicts_with_all = ["backed_up", "not_needed"])]
+        /// Only the holes.
+        #[arg(long, conflicts_with_all = ["backed_up", "not_needed", "missing"])]
         needs_backup: bool,
-        /// Only files the owner said not to bother with.
-        #[arg(long, conflicts_with_all = ["backed_up", "needs_backup"])]
+        /// Only the files that are not needed.
+        #[arg(long, conflicts_with_all = ["backed_up", "needs_backup", "missing"])]
         not_needed: bool,
+        /// Only the backed-up files that are not on this machine.
+        #[arg(long)]
+        missing: bool,
     },
     /// The holes, largest first, with why each recipe declined them.
     Holes {
@@ -69,7 +80,9 @@ enum Command {
     Stats,
     /// Say which backup state a file is in, and how to back it up.
     Mark {
-        /// The file, relative to the scanned directory. It need not exist here.
+        /// The file or folder, as you would name it to any command: absolute,
+        /// or relative to where you are. It need not exist here. A folder
+        /// speaks for everything in it.
         path: String,
         /// backed-up, needs-backup, not-needed, or guess-first (no state of your
         /// own: let chive's own guess outrank any declaration for this file).
@@ -84,15 +97,21 @@ enum Command {
         /// on the machine that restores, {root} the directory restored into.
         #[arg(long)]
         command: Option<String>,
+        /// With not-needed: `chive clean` may delete it. Without this, a file
+        /// that is not needed is left where it is.
+        #[arg(long)]
+        removable: bool,
     },
     /// Take your mark back; chive works the file out again.
     Unmark {
-        /// The file, relative to the scanned directory.
+        /// The file or folder, absolute or relative to where you are.
         path: String,
     },
     /// Make this machine match the archive: show the plan, then apply it.
     Restore {
         /// Restore only these files (default: everything that is backed up).
+        /// Named as they will be on disk: absolute, or relative to where you
+        /// are.
         paths: Vec<String>,
         /// The archive to restore from (default: this machine's catalog).
         #[arg(long)]
@@ -110,8 +129,12 @@ enum Command {
         /// Apply without asking.
         #[arg(long)]
         yes: bool,
+        /// With --from: also run the shell commands the archive itself
+        /// carries. They are shown in the plan; --yes alone never runs them.
+        #[arg(long)]
+        run_commands: bool,
     },
-    /// Delete the files marked not-needed.
+    /// Delete the files marked removable, and links that point at nothing.
     Clean {
         /// Show what would be removed and stop.
         #[arg(long)]
@@ -135,6 +158,12 @@ enum Command {
         /// The catalog to load.
         #[arg(long)]
         from: Option<PathBuf>,
+        /// Replace the catalog this machine already has, and its marks.
+        #[arg(long)]
+        replace: bool,
+        /// Import without asking, shell commands included.
+        #[arg(long)]
+        yes: bool,
     },
     /// Write this machine's catalog to a file.
     Export {
@@ -183,15 +212,46 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
         }
     };
     let app = App::new(Store::resolve(cli.config_dir), cli.declare);
+    let _held = match &cli.command {
+        Command::Status { .. }
+        | Command::Holes { .. }
+        | Command::Stats
+        | Command::Export { .. }
+        | Command::Library {
+            sub: None | Some(LibraryCmd::Show),
+        }
+        | Command::Config {
+            sub: ConfigCmd::Show,
+        }
+        | Command::Restore { dry_run: true, .. }
+        | Command::Clean { dry_run: true, .. } => None,
+        _ => Some(app.store.lock()?),
+    };
     match cli.command {
-        Command::Scan { path, ignore, to } => cmd_scan(&app, &path, &ignore, to),
+        Command::Scan {
+            path,
+            ignore,
+            to,
+            forget_missing,
+            adopt,
+        } => cmd_scan(
+            &app,
+            &path,
+            &ScanOptions {
+                extra_ignore: &ignore,
+                forget_missing,
+                adopt,
+            },
+            to,
+        ),
         Command::Status {
             backed_up,
             needs_backup,
             not_needed,
+            missing,
         } => cmd_status(
             &app,
-            if backed_up {
+            if backed_up || missing {
                 Some(State::BackedUp)
             } else if needs_backup {
                 Some(State::NeedsBackup)
@@ -200,6 +260,7 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
             } else {
                 None
             },
+            missing,
         ),
         Command::Holes { limit } => cmd_holes(&app, limit),
         Command::Stats => cmd_stats(&app),
@@ -209,7 +270,8 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
             recipe,
             args,
             command,
-        } => cmd_mark(&app, &path, &state, recipe, &args, command),
+            removable,
+        } => cmd_mark(&app, &path, &state, recipe, &args, command, removable),
         Command::Unmark { path } => cmd_unmark(&app, &path),
         Command::Restore {
             paths,
@@ -218,7 +280,19 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
             exclude,
             dry_run,
             yes,
-        } => cmd_restore(&app, from, root, &paths, &exclude, dry_run, yes),
+            run_commands,
+        } => cmd_restore(
+            &app,
+            from,
+            root,
+            &paths,
+            &exclude,
+            Consent {
+                dry_run,
+                yes,
+                run_commands,
+            },
+        ),
         Command::Clean { dry_run, force } => cmd_clean(&app, dry_run, force),
         Command::Library { sub } => match sub.unwrap_or(LibraryCmd::Show) {
             LibraryCmd::Show => cmd_library_show(&app),
@@ -228,16 +302,17 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
             ConfigCmd::Init { force } => cmd_config_init(&app, force),
             ConfigCmd::Show => cmd_config_show(&app),
         },
-        Command::Import { from } => cmd_import(&app, from),
+        Command::Import { from, replace, yes } => cmd_import(&app, from, replace, yes),
         Command::Export { to } => cmd_export(&app, to),
     }
 }
 
-fn cmd_scan(app: &App, root: &Path, ignore: &[String], to: Option<PathBuf>) -> Result<i32> {
-    let catalog = app.scan(root, ignore)?;
-    app.save_catalog(&catalog)?;
+fn cmd_scan(app: &App, root: &Path, options: &ScanOptions, to: Option<PathBuf>) -> Result<i32> {
+    let scanned = app.scan(root, options)?;
+    let catalog = &scanned.catalog;
+    app.save_catalog(catalog)?;
     if let Some(dest) = to {
-        catalog::toml::write(&catalog, &dest)?;
+        catalog::toml::write(catalog, &dest)?;
         println!("wrote catalog to {}", dest.display());
     }
     let count = |state: State, by: Option<DecidedBy>| {
@@ -247,7 +322,16 @@ fn cmd_scan(app: &App, root: &Path, ignore: &[String], to: Option<PathBuf>) -> R
             .filter(|e| e.state() == state && by.is_none_or(|b| e.decided_by == b))
             .count()
     };
-    println!("Scanned {} files:", thousands(catalog.files().len()));
+    let removable = catalog
+        .files()
+        .iter()
+        .filter(|e| e.decision.is_removable())
+        .count();
+    println!(
+        "Scanned {} {}:",
+        thousands(catalog.files().len()),
+        plural(catalog.files().len(), "file", "files")
+    );
     println!(
         "  {:>9} backed up    ({} guessed by chive, {} declared, {} marked by you)",
         thousands(count(State::BackedUp, None)),
@@ -266,13 +350,84 @@ fn cmd_scan(app: &App, root: &Path, ignore: &[String], to: Option<PathBuf>) -> R
         thousands(count(State::NotNeeded, Some(DecidedBy::Rule))),
         thousands(count(State::NotNeeded, Some(DecidedBy::Chive))),
     );
+    if removable > 0 {
+        println!(
+            "            {} of them `chive clean` may remove; the rest are left where they are",
+            thousands(removable)
+        );
+    }
+    if !scanned.missing.is_empty() {
+        let n = scanned.missing.len();
+        println!();
+        println!(
+            "{} backed-up {} not here any more. `chive restore` rebuilds {}, \
+             `chive status --missing` lists {}, `chive scan --forget-missing` drops {}.",
+            thousands(n),
+            plural(n, "file is", "files are"),
+            plural(n, "it", "them"),
+            plural(n, "it", "them"),
+            plural(n, "it", "them"),
+        );
+    }
+    print_skipped(catalog, 10);
+    if !scanned.ignored.is_empty() {
+        let total: usize = scanned.ignored.values().map(Vec::len).sum();
+        println!();
+        println!(
+            "Not looked inside, by name (`ignore` in config.toml): {}",
+            thousands(total)
+        );
+        let mut names: Vec<_> = scanned.ignored.iter().collect();
+        names.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
+        for (name, places) in names {
+            let shown: Vec<&str> = places.iter().take(3).map(String::as_str).collect();
+            println!(
+                "  {name} x{}  {}{}",
+                places.len(),
+                shown.join(", "),
+                if places.len() > shown.len() {
+                    ", ..."
+                } else {
+                    ""
+                }
+            );
+        }
+    }
     Ok(0)
 }
 
-fn cmd_status(app: &App, filter: Option<State>) -> Result<i32> {
+/// What the last scan met and could not put in a state. Said wherever the
+/// owner counts holes: a number that leaves these out is not the number.
+fn print_skipped(catalog: &Catalog, limit: usize) {
+    let skipped = catalog.skipped();
+    if skipped.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "Could not account for {} {} — whatever is there is in no state at all:",
+        thousands(skipped.len()),
+        plural(skipped.len(), "path", "paths")
+    );
+    for s in skipped.iter().take(limit) {
+        println!("  {}: {}", s.path, s.why);
+    }
+    if skipped.len() > limit {
+        println!(
+            "  ... and {} more (`chive holes` lists them all)",
+            thousands(skipped.len() - limit)
+        );
+    }
+}
+
+fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
+}
+
+fn cmd_status(app: &App, filter: Option<State>, only_missing: bool) -> Result<i32> {
     let catalog = app.load_catalog()?;
     for entry in catalog.files() {
-        if filter.is_some_and(|f| entry.state() != f) {
+        if filter.is_some_and(|f| entry.state() != f) || (only_missing && entry.seen.present) {
             continue;
         }
         println!(
@@ -284,6 +439,18 @@ fn cmd_status(app: &App, filter: Option<State>) -> Result<i32> {
         );
         if let Some(call) = entry.recipe() {
             println!("    {call}");
+        }
+        if let Decision::NotNeeded {
+            removable,
+            dead_link_to,
+        } = &entry.decision
+        {
+            if let Some(target) = dead_link_to {
+                println!("    a link to {target}, which is not there");
+            }
+            if *removable {
+                println!("    `chive clean` may remove it");
+            }
         }
         if !entry.seen.present {
             println!("    not on this machine");
@@ -318,6 +485,7 @@ fn cmd_holes(app: &App, limit: usize) -> Result<i32> {
         }
     );
     if holes.is_empty() {
+        print_skipped(&catalog, usize::MAX);
         return Ok(0);
     }
 
@@ -373,7 +541,8 @@ fn cmd_holes(app: &App, limit: usize) -> Result<i32> {
     println!("Close a hole by saying how to back the file up, or that it is not needed:");
     println!("  chive mark <path> backed-up --recipe <name> --arg <name>=<value>");
     println!("  chive mark <path> backed-up --command '<shell command writing {{dest}}>'");
-    println!("  chive mark <path> not-needed");
+    println!("  chive mark <path> not-needed            (a folder speaks for everything in it)");
+    print_skipped(&catalog, usize::MAX);
     Ok(0)
 }
 
@@ -417,6 +586,29 @@ fn cmd_stats(app: &App) -> Result<i32> {
         thousands(not_needed),
         pct(not_needed)
     );
+    let removable = c
+        .files()
+        .iter()
+        .filter(|e| e.decision.is_removable())
+        .count();
+    println!("    `chive clean` may remove {:>5}", thousands(removable));
+    let missing = c
+        .files()
+        .iter()
+        .filter(|e| e.recipe().is_some() && !e.seen.present)
+        .count();
+    if missing > 0 {
+        println!(
+            "  backed up but not here: {:>6}  <- `chive restore` rebuilds these",
+            thousands(missing)
+        );
+    }
+    if !c.skipped().is_empty() {
+        println!(
+            "  not accounted for:   {:>9}  <- in no state; `chive holes` names them",
+            thousands(c.skipped().len())
+        );
+    }
     Ok(0)
 }
 
@@ -427,11 +619,29 @@ fn cmd_mark(
     recipe: Option<String>,
     args: &[String],
     command: Option<String>,
+    removable: bool,
 ) -> Result<i32> {
     let config = app.config()?;
     let library = app.library(&config)?;
+    let catalog = app.load_catalog()?;
+    let root = PathBuf::from(&catalog.root);
+    let typed = path;
+    let path = &catalog_path_of(typed, &root)?;
+    let is_dir = std::fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.is_dir());
     let how = recipe.is_some() || command.is_some();
+    if removable && state != "not-needed" {
+        return Err(Error::Refused(format!(
+            "--removable goes with `not-needed`; a `{state}` file is never deleted"
+        )));
+    }
     let mark = match state {
+        "backed-up" | "guess-first" if is_dir => {
+            return Err(Error::Refused(format!(
+                "{typed} is a folder, and `{state}` is said of one file: a recipe rebuilds a \
+                 file, not a tree. Mark the files in it, or mark the folder `needs-backup` or \
+                 `not-needed`"
+            )));
+        }
         "backed-up" => {
             let call = match (recipe, command) {
                 (Some(recipe), None) => RecipeCall {
@@ -464,6 +674,7 @@ fn cmd_mark(
             )));
         }
         "needs-backup" => Mark::plain(path, MarkKind::NeedsBackup),
+        "not-needed" if removable => Mark::removable(path),
         "not-needed" => Mark::plain(path, MarkKind::NotNeeded),
         "guess-first" => Mark::plain(path, MarkKind::GuessFirst),
         other => {
@@ -472,8 +683,11 @@ fn cmd_mark(
             )));
         }
     };
-    let catalog = record(app, &library, mark)?;
-    println!("marked: {path} — {state}");
+    let catalog = record(app, catalog, &library, mark)?;
+    println!(
+        "marked: {path} — {state}{}",
+        if removable { ", removable" } else { "" }
+    );
     describe(&catalog, path);
     Ok(0)
 }
@@ -481,16 +695,72 @@ fn cmd_mark(
 fn cmd_unmark(app: &App, path: &str) -> Result<i32> {
     let config = app.config()?;
     let library = app.library(&config)?;
-    let catalog = record(app, &library, Mark::plain(path, MarkKind::Unmarked))?;
+    let catalog = app.load_catalog()?;
+    let path = &catalog_path_of(path, Path::new(&catalog.root))?;
+    let catalog = record(
+        app,
+        catalog,
+        &library,
+        Mark::plain(path, MarkKind::Unmarked),
+    )?;
     println!("unmarked: {path}");
     describe(&catalog, path);
     Ok(0)
 }
 
+/// The catalog path an owner means by a path they typed. They name a file the
+/// way they name it to any other command — absolute, or relative to where
+/// they are standing — and never relative to a root they would have to
+/// remember: a path read against the wrong directory marks the wrong file.
+fn catalog_path_of(typed: &str, root: &Path) -> Result<String> {
+    let typed_path = Path::new(typed);
+    let abs = if typed_path.is_absolute() {
+        typed_path.to_path_buf()
+    } else {
+        std::env::current_dir().map_err(Error::Io)?.join(typed_path)
+    };
+    let abs = catalog::normalize_lexical(&abs);
+    // The directories on the way are resolved, as a scan resolves them; the
+    // last name is not, because a link is cataloged as a link.
+    let resolved = match (abs.parent(), abs.file_name()) {
+        (Some(parent), Some(name)) => catalog::real_path(parent).join(name),
+        _ => abs.clone(),
+    };
+    let outside = || {
+        Error::Refused(format!(
+            "{typed} is {}, which is not inside {} — the directory this catalog describes. \
+             Name the file as it is on disk: absolute, or relative to where you are",
+            resolved.display(),
+            root.display()
+        ))
+    };
+    let rel = resolved
+        .strip_prefix(catalog::real_path(root))
+        .map_err(|_| outside())?;
+    let rel = rel.to_str().ok_or_else(|| {
+        Error::Refused(format!("{typed} is not valid UTF-8, and a catalog is text"))
+    })?;
+    let rel = if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.to_string()
+    };
+    if rel.is_empty() {
+        return Err(Error::Refused(format!(
+            "{typed} is the scanned directory itself; name a file or a folder inside it"
+        )));
+    }
+    match catalog::escape_reason(&rel) {
+        Some(why) => Err(Error::Refused(format!(
+            "{typed} cannot be a catalog path: {why}"
+        ))),
+        None => Ok(rel),
+    }
+}
+
 /// Record a mark, re-decide the path it governs, and save once.
-fn record(app: &App, library: &Library, mark: Mark) -> Result<Catalog> {
+fn record(app: &App, mut catalog: Catalog, library: &Library, mark: Mark) -> Result<Catalog> {
     let path = mark.path.clone();
-    let mut catalog = app.load_catalog()?;
     catalog.record(mark)?;
     let catalog = app.rederive(&catalog, library, &path)?;
     app.save_catalog(&catalog)?;
@@ -498,11 +768,43 @@ fn record(app: &App, library: &Library, mark: Mark) -> Result<Catalog> {
 }
 
 fn describe(catalog: &Catalog, path: &str) {
+    let below = format!("{path}/");
+    let inside: Vec<_> = catalog
+        .files()
+        .iter()
+        .filter(|e| e.path.starts_with(&below))
+        .collect();
+    if catalog.by_path(path).is_none() && !inside.is_empty() {
+        let mut states: BTreeMap<String, usize> = BTreeMap::new();
+        for e in &inside {
+            *states
+                .entry(format!("{}, decided by {}", e.state(), e.decided_by))
+                .or_default() += 1;
+        }
+        println!(
+            "  a folder; of the {} file(s) in it:",
+            thousands(inside.len())
+        );
+        for (what, n) in states {
+            println!("    {:>7} now {what}", thousands(n));
+        }
+        return;
+    }
     match catalog.by_path(path) {
         Some(e) => {
             println!("  now {}, decided by {}", e.state(), e.decided_by);
             if let Some(call) = e.recipe() {
                 println!("  {call}");
+            }
+            if e.state() == State::NotNeeded {
+                println!(
+                    "  {}",
+                    if e.decision.is_removable() {
+                        "`chive clean` may remove it"
+                    } else {
+                        "left where it is: `chive clean` does not touch it (mark it with --removable for that)"
+                    }
+                );
             }
             if !e.seen.present {
                 println!("  not on this machine — recorded for the one that restores");
@@ -536,14 +838,20 @@ fn default_restore_root(catalog: &Catalog) -> PathBuf {
     catalog::home_dir().unwrap_or(recorded)
 }
 
+/// What the owner has agreed to before the plan is shown.
+struct Consent {
+    dry_run: bool,
+    yes: bool,
+    run_commands: bool,
+}
+
 fn cmd_restore(
     app: &App,
     from: Option<PathBuf>,
     root: Option<PathBuf>,
     only: &[String],
     except: &[String],
-    dry_run: bool,
-    yes: bool,
+    consent: Consent,
 ) -> Result<i32> {
     let catalog = match &from {
         Some(file) => catalog::toml::read(file)?,
@@ -567,51 +875,102 @@ fn cmd_restore(
     // One spelling of the root for everything the plan names: `{root}` and
     // `{dest}` must agree, and `{dest}` is resolved.
     let root = catalog::real_path(&root);
+    let named = |typed: &[String]| -> Result<Vec<String>> {
+        typed.iter().map(|t| catalog_path_of(t, &root)).collect()
+    };
+    let (only, except) = (named(only)?, named(except)?);
     let library = app.library(&config)?;
     let has_program = |p: &str| app.has_program(p);
     let machine = app.machine(&has_program);
-    let make_plan = || {
+    let make_plan = |run_shell_text: bool| {
         restore::plan(
             &catalog,
             &library,
             &machine,
-            &root,
-            config.overwrite(),
-            only,
-            except,
+            &restore::Terms {
+                root: &root,
+                overwrite: config.overwrite(),
+                run_shell_text,
+            },
+            &only,
+            &except,
         )
     };
 
-    let plan = make_plan();
+    // Shown in full, shell text included: the owner cannot agree to a
+    // command they have not seen.
+    let shown_plan = make_plan(true);
+    let shell_text = shown_plan
+        .to_run()
+        .filter(|i| {
+            matches!(
+                i.fate,
+                Fate::Run {
+                    shell_text: true,
+                    ..
+                }
+            )
+        })
+        .count();
+    // The machine's own catalog holds what its owner typed. An archive named
+    // on the command line is a file from somewhere, and says so itself.
+    let needs_its_own_yes = from.is_some() && !consent.run_commands && shell_text > 0;
     let holes = catalog
         .files()
         .iter()
         .filter(|e| e.state() == State::NeedsBackup)
         .count();
     print_plan(
-        &plan,
+        &shown_plan,
         &catalog,
         config.overwrite(),
         only.is_empty().then_some(holes),
     );
-    let refused = plan.refused().count() > 0;
-    let unfinished = if refused { 3 } else { 0 };
-
-    if dry_run {
-        return Ok(unfinished);
+    if needs_its_own_yes {
+        println!();
+        println!(
+            "{} of these {} rebuilt by a shell command written in the archive itself (the \
+             `sh -c` lines above). Saying yes to the plan does not run {}: that takes \
+             --run-commands, or a yes of its own when asked.",
+            thousands(shell_text),
+            plural(shell_text, "files is", "files are"),
+            plural(shell_text, "it", "them"),
+        );
     }
-    if plan.to_run().count() == 0 {
+    let without_shell_text = || make_plan(false);
+    let exit_for = |plan: &Plan| if plan.refused().count() > 0 { 3 } else { 0 };
+
+    if consent.dry_run {
+        return Ok(if needs_its_own_yes {
+            exit_for(&without_shell_text())
+        } else {
+            exit_for(&shown_plan)
+        });
+    }
+    if shown_plan.to_run().count() == 0 {
         println!();
         println!("Nothing to run.");
-        return Ok(unfinished);
+        return Ok(exit_for(&shown_plan));
     }
-    if !yes {
-        if !confirm("Apply this plan? [y/N] ") {
-            println!("nothing was run");
-            return Ok(0);
+    let mut run_shell_text = !needs_its_own_yes;
+    if !consent.yes {
+        match ask("Apply this plan? [y/N] ") {
+            Answer::Yes => {}
+            Answer::No => {
+                println!("nothing was run");
+                return Ok(0);
+            }
+            Answer::None => return Err(nobody_answered("nothing was run")),
+        }
+        if needs_its_own_yes {
+            run_shell_text = ask(&format!(
+                "Also run the {} shell {} this archive brings with it? [y/N] ",
+                thousands(shell_text),
+                plural(shell_text, "command", "commands")
+            )) == Answer::Yes;
         }
         // The answer may have taken a while. What runs must be what was shown.
-        if make_plan() != plan {
+        if make_plan(true) != shown_plan {
             return Err(Error::Refused(
                 "the machine changed while the plan was on screen; nothing was run. \
                  Run `chive restore` again to see the plan as it is now"
@@ -619,6 +978,12 @@ fn cmd_restore(
             ));
         }
     }
+    let plan = if run_shell_text {
+        shown_plan
+    } else {
+        without_shell_text()
+    };
+    let unfinished = exit_for(&plan);
 
     println!();
     let outcomes = restore::apply(&plan, app.runner(), &mut |argv| {
@@ -628,6 +993,9 @@ fn cmd_restore(
     for (path, outcome) in &outcomes {
         match outcome {
             Outcome::Restored => println!("restored:     {path}"),
+            Outcome::RestoredDangling(target) => {
+                println!("restored:     {path} — a link to {target}, which is not there")
+            }
             Outcome::AlreadyHere => println!("already here: {path}"),
             Outcome::Refused(why) => println!("refused:      {path} — {why}"),
             Outcome::Failed(why) => {
@@ -637,6 +1005,12 @@ fn cmd_restore(
         }
     }
     Ok(if failed { 1 } else { unfinished })
+}
+
+fn nobody_answered(so: &str) -> Error {
+    Error::Refused(format!(
+        "nobody answered, so {so}. Pass --yes to go ahead without being asked"
+    ))
 }
 
 fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Option<usize>) {
@@ -700,20 +1074,32 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
             i += 1;
         }
     }
-    let displaced: Vec<_> = plan
-        .to_run()
-        .filter_map(|i| match &i.fate {
-            Fate::Run {
-                backup_to: Some(b), ..
-            } => Some((i, b)),
-            _ => None,
-        })
-        .collect();
-    if !displaced.is_empty() {
-        println!();
-        println!("Files in the way, copied aside first:");
-        for (item, backup) in displaced {
-            println!("  {} -> {}", item.dest.display(), backup.display());
+    let asides = |moved: bool| -> Vec<(&restore::Item, &Path)> {
+        plan.to_run()
+            .filter_map(|i| match &i.fate {
+                Fate::Run {
+                    aside: Some(restore::Aside::Kept(b)),
+                    ..
+                } if moved => Some((i, b.as_path())),
+                Fate::Run {
+                    aside: Some(restore::Aside::Copied(b)),
+                    ..
+                } if !moved => Some((i, b.as_path())),
+                _ => None,
+            })
+            .collect()
+    };
+    for (moved, title) in [
+        (true, "In the way, moved aside first and kept:"),
+        (false, "In the way, copied aside first:"),
+    ] {
+        let displaced = asides(moved);
+        if !displaced.is_empty() {
+            println!();
+            println!("{title}");
+            for (item, backup) in displaced {
+                println!("  {} -> {}", item.dest.display(), backup.display());
+            }
         }
     }
     let replaced = plan
@@ -722,8 +1108,11 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
             matches!(
                 i.fate,
                 Fate::Run {
-                    was_present: true,
-                    backup_to: None,
+                    aside: Some(restore::Aside::Dropped(_)),
+                    ..
+                } | Fate::Run {
+                    aside: None,
+                    left_in_place: true,
                     ..
                 }
             )
@@ -732,7 +1121,8 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
     if replaced > 0 {
         println!();
         println!(
-            "{} file(s) in the way will be replaced with no copy kept (policy.restore.overwrite = \"overwrite\").",
+            "{} file(s) in the way will be replaced with no copy kept (policy.restore.overwrite = \"overwrite\"). \
+             If a recipe fails, what it would have replaced is put back.",
             thousands(replaced)
         );
     }
@@ -808,11 +1198,21 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
             println!("  {rel}");
         }
     }
-    if dry_run {
+    let list = |plan: &clean::CleanPlan| {
         println!("Would remove {} file(s):", plan.remove.len());
         for (rel, _) in &plan.remove {
-            println!("  {rel}");
+            let dead = catalog.by_path(rel).and_then(|e| match &e.decision {
+                Decision::NotNeeded { dead_link_to, .. } => dead_link_to.as_deref(),
+                _ => None,
+            });
+            match dead {
+                Some(target) => println!("  {rel}  (a link to {target}, which is not there)"),
+                None => println!("  {rel}"),
+            }
         }
+    };
+    if dry_run {
+        list(&plan);
         return Ok(0);
     }
     if plan.remove.is_empty() {
@@ -820,10 +1220,7 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
         return Ok(0);
     }
     if !force {
-        println!("Would remove {} file(s):", plan.remove.len());
-        for (rel, _) in &plan.remove {
-            println!("  {rel}");
-        }
+        list(&plan);
         if !confirm(&format!("Remove {} file(s)? [y/N] ", plan.remove.len())) {
             println!("nothing removed");
             return Ok(0);
@@ -970,7 +1367,7 @@ fn cmd_config_show(app: &App) -> Result<i32> {
     println!();
     println!("policy.restore.overwrite = {:?}", config.overwrite());
     println!("   refuse    leave a file that is already there alone");
-    println!("   backup    copy it to <dest>.chive-backup, then replace it");
+    println!("   backup    move it to <dest>.chive-backup, then rebuild the file");
     println!("   overwrite replace it without asking");
     println!();
     println!("policy.catalog.root_scope = {:?}", config.root_scope());
@@ -1003,12 +1400,75 @@ fn cmd_config_show(app: &App) -> Result<i32> {
     Ok(0)
 }
 
-fn cmd_import(app: &App, from: Option<PathBuf>) -> Result<i32> {
-    let path = from.unwrap_or_else(|| app.store.default_catalog_file());
+fn cmd_import(app: &App, from: Option<PathBuf>, replace: bool, yes: bool) -> Result<i32> {
+    let store_file = app.store.default_catalog_file();
+    let path = from.unwrap_or_else(|| store_file.clone());
     let catalog = catalog::toml::read(&path)?;
     let config = app.config()?;
     if let Some(note) = catalog::root_in_scope(&catalog.root, config.root_scope())? {
         eprintln!("note: {note}");
+    }
+    let same_file = match (path.canonicalize(), store_file.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same_file {
+        println!(
+            "{} is this machine's catalog already, and it reads cleanly",
+            path.display()
+        );
+        return Ok(0);
+    }
+    // The catalog here holds what its owner said, and nothing else does.
+    // Putting another in its place is the same loss a scan refuses to cause.
+    if store_file.exists() && !replace {
+        let what = match app.load_catalog() {
+            Ok(mine) => format!(
+                "{} file(s) and {} mark(s) of yours, for {}",
+                thousands(mine.files().len()),
+                thousands(mine.marks().len()),
+                mine.root
+            ),
+            Err(e) => format!("a catalog that cannot be read ({e})"),
+        };
+        return Err(Error::Refused(format!(
+            "this machine already has a catalog: {what}. Importing would replace it, marks \
+             and all. Keep a copy if you want one (`chive export --to <file>`), then import \
+             with --replace"
+        )));
+    }
+    let library = app.library(&config)?;
+    let shell_text: Vec<(&str, &str)> = catalog
+        .files()
+        .iter()
+        .filter_map(|e| {
+            let call = e.recipe()?;
+            let recipe = library.recipe(&call.recipe)?;
+            let text = recipe.shell_args.iter().find_map(|a| call.args.get(a))?;
+            Some((e.path.as_str(), text.as_str()))
+        })
+        .collect();
+    if !shell_text.is_empty() {
+        println!(
+            "This catalog carries {} shell {} of its own. Once it is imported they are this \
+             machine's, and `chive restore` runs them like any you wrote:",
+            thousands(shell_text.len()),
+            plural(shell_text.len(), "command", "commands")
+        );
+        for (path, text) in &shell_text {
+            println!("  {path}");
+            println!("      {text}");
+        }
+        if !yes {
+            match ask("Import it? [y/N] ") {
+                Answer::Yes => {}
+                Answer::No => {
+                    println!("nothing was imported");
+                    return Ok(0);
+                }
+                Answer::None => return Err(nobody_answered("nothing was imported")),
+            }
+        }
     }
     app.save_catalog(&catalog)?;
     println!(
@@ -1032,15 +1492,31 @@ fn cmd_export(app: &App, to: Option<PathBuf>) -> Result<i32> {
     Ok(0)
 }
 
-fn confirm(prompt: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Yes,
+    No,
+    /// Standard input ended without a word: nobody is there. Not the same as
+    /// a no, which is a decision.
+    None,
+}
+
+fn ask(prompt: &str) -> Answer {
     use std::io::Write;
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    let read = std::io::stdin()
-        .read_line(&mut line)
-        .map(|_| line.trim().to_ascii_lowercase());
-    matches!(read, Ok(ref s) if s == "y" || s == "yes")
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => Answer::None,
+        Ok(_) => match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Answer::Yes,
+            _ => Answer::No,
+        },
+    }
+}
+
+fn confirm(prompt: &str) -> bool {
+    ask(prompt) == Answer::Yes
 }
 
 /// A command as a person would type it. For reading only: what runs is the

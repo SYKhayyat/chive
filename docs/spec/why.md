@@ -246,6 +246,15 @@ It restores the file *as shipped*. That is the honest limit, and it is the
 owner's to lift: a mark or a declaration for the path outranks the guess, and
 says where the edited copy lives.
 
+It was not honest enough. An `sshd_config` the owner had edited was reported
+backed up, and what a restore would have brought back was the vendor's file.
+Where a manager can say which of its files no longer match what it shipped
+(`changed`), the edited one is a hole (D32). `dpkg --verify` and `rpm -V` both
+print one line per file that fails a check; only a content mismatch counts — a
+changed timestamp is not an edit. Managers without such a command keep the
+claim, because the alternative is to call every package file on those systems
+a hole.
+
 The category follows the same honesty. The old code let the manager's name
 decide — anything `dpkg` owned was a `program` — which labelled every package's
 config file a program. The extension is asked first; the recipe's `category`
@@ -468,8 +477,13 @@ from filenames; a rule is a claim the owner makes about their own machine.
 The language choice is constrained by what chive ships: a **musl-static**
 binary. Embedded Python requires glibc's `libpython`; Rhai is pure Rust. Rhai
 is also sandboxed, with no filesystem or process access. Rules are a decision
-surface, not an execution surface — which is why a rule cannot supply a recipe,
-and why its `"backed-up"` is a hole until someone who can say how does.
+surface, not an execution surface — which is why a rule cannot supply a recipe.
+
+A rule that returned `"backed-up"` used to be recorded as a hole, which had a
+perverse result: a rule calling a git-tracked file backed up turned a file
+chive could rebuild into one it said it could not. It is an error now (D34).
+What a rule can say is what an owner can say without saying how: this needs
+backing up, this does not, this may be deleted.
 
 The fact a rule uses to ask about the owning package is `package_name`.
 `package` is a reserved word in Rhai, so the fact the spec had promised under
@@ -608,23 +622,188 @@ the rule is checked at the last moment chive controls.
 What happens when a file *is* there is the owner's call, three levels rather
 than a bool so the escape hatch is named, and the strict one is the default.
 
-**A backup is never written over.** `backup` copies the file in the way to
-`<dest>.chive-backup`. A second restore found the *restored* file in the way and
-copied that over the backup — destroying the only copy of what had been there
-before, exit 0. The setting whose whole purpose is to keep the original lost it
-on the second use. A backup already at that name stops the entry in the plan.
+**What is in the way is moved, not copied or written over (D39).** The plan
+used to say a file "will be replaced" and then run the recipe with the file
+still there. That works for a command that overwrites, and for nothing else:
+`ln -s` fails with "File exists", `git clone` refuses a directory that is not
+empty, and into a directory `ln` quietly makes its link *inside* it. Under
+`backup` the failure left a copy at `<dest>.chive-backup` beside an untouched
+original — and the next restore then refused because a backup was there.
+Moving the occupant first gives every recipe the same clear place to write,
+whatever it runs. It also means there is something to put back: a recipe that
+fails gets what it displaced returned, so a restore that did not work costs
+nothing.
 
-**A link out of the root is not written through.** Under `backup` and
-`overwrite` a recipe is about to write at a path that is occupied; if the
-occupant is a link leading out of the root, most commands follow it. That is
-the containment boundary again, one component later.
+**A backup is never written over.** A second restore found the *restored* file
+in the way and put that over the backup — destroying the only copy of what had
+been there before, exit 0. The setting whose whole purpose is to keep the
+original lost it on the second use. A backup already at that name stops the
+entry in the plan. The same holds for what an interrupted `overwrite` set
+aside.
+
+**A directory is never deleted.** `overwrite` means "replace the file", and a
+directory is not a file. It is refused there, and moved aside whole under
+`backup`.
+
+**A link is never written through.** A link in the way is moved like anything
+else, so nothing follows it. Where the occupant is left in place — a package
+manager replacing its own files — a link leading out of the root is still
+refused: that is the containment boundary again, one component later.
 
 ## Clean semantics
 
-`clean` removes only `not-needed` files, and that is structural: nothing
-automatic is cleanable except what is provably dead *now*. Confirmation is
-required unless `--force` (D10): an action that deletes is previewed and
-confirmed.
+`clean` removes only what is `not-needed` *and removable*, and that is
+structural: nothing automatic is cleanable except what is provably dead *now*.
+Confirmation is required unless `--force` (D10): an action that deletes is
+previewed and confirmed.
+
+## Not needed is not the same as delete it (D33)
+
+The third state is "the owner said don't bother". That is a statement about
+backing up. `clean` read it as permission to delete.
+
+On a developer's machine the difference is the whole product. A scan of one
+real work tree found 237,673 files and 168,664 holes; nearly all of them were
+things a repository ignores — virtual environments, caches, build output.
+Nobody wants those backed up, and nobody wants them deleted: they are the
+working state of every project on the machine. With one word for both, the
+only way to get the hole count down to the files that matter was to arm
+`clean` against a quarter of a million files that must stay.
+
+So deleting is said separately. `removable` is not a fourth state — "is this
+backed up?" has the same answer either way — it is the second sentence, and
+only a `not-needed` file can carry it. D19 comes out stronger: chive deleting a
+file now takes the owner having said *delete*, not merely *don't bother*.
+
+## A folder speaks for what is in it (D35)
+
+`chive mark Downloads not-needed` is what anyone would type, and it was
+accepted, recorded an entry for the directory, and changed nothing for the
+files in it. The folder is how people think about `.venv`, `Downloads`,
+`node_modules`; marking 30,000 files one at a time is not a workflow.
+
+The mark is stored once, on the folder, and applied to each file in it by the
+same code that applies any mark, so a file that turns up later is covered and
+the catalog never carries a directory as if it were a file. Deepest wins
+because that is the only reading that lets "this folder, except that file" be
+said at all.
+
+A recipe on a folder is refused rather than guessed. One recipe standing for a
+tree needs an answer to what `{dest}` means there, and that is #39's question.
+
+## A path is the path on disk (D36)
+
+Paths were read against the scan root wherever chive ran. Standing in
+`~/Downloads` and marking `installer.dmg` marked `~/installer.dmg` — a
+different file, or no file — and said it had worked. With `not-needed`, a path
+read against the wrong directory is a deletion of the wrong file. Every other
+command on the machine reads a path as "absolute, or from here"; chive does
+too, and refuses a path that lands outside the directory the catalog describes.
+
+## "Backed up" has to be true (D32)
+
+The states were renamed so that the owner could read them as answers to "is
+this backed up?". Then the answer has to be right. "Git tracks it" is weaker
+than "a clone brings this file back": a repository with no remote cannot be
+cloned anywhere; a commit that was never pushed is on this disk and nowhere
+else; a file on a branch a clone does not check out is not in the clone; an
+edit that was never committed is in no commit at all. Each of those was
+reported as backed up, and each is exactly the file a person loses with the
+machine.
+
+The claim is therefore made against what the remote is known to hold: the
+branch this work tree follows, as last pushed. The recipe records that branch
+and clones it, so the claim and the restore agree. Git is asked a fixed
+handful of questions per repository, not per file.
+
+Telling *ignored* from *untracked* costs one more of those questions and is
+worth it: an untracked file is new work, which is the most valuable kind of
+hole; an ignored file is usually derived, and occasionally a secret. A rule can
+tell them apart, which is what makes D33 usable in one line.
+
+## A scan accounts for what it meets (D37)
+
+"Every file ends in a state" was not true, and where it was not, nothing said
+so: a directory the scan could not read, a name with a backslash in it, a name
+that is not UTF-8 all vanished with exit 0. A hole count that silently leaves
+files out is worse than no count. What cannot be put in a state is recorded
+with the reason and shown wherever holes are counted.
+
+The backslash case was a bug with a rule behind it. The scanner rewrote every
+backslash to `/` — right on Windows, where it is the separator, and on Unix a
+different file's path. The containment rule forbade backslashes outright, so a
+Unix file with one could not be cataloged at all. The property the rule
+protects is that no path climbs out on *either* kind of machine, so that is
+what is checked: the segments are validated under both readings.
+
+The ignore list is said out loud for the same reason. `build`, `dist` and
+`target` are names people also give to directories of real work.
+
+## What goes missing is what the archive is for (D38)
+
+A scan rewrote the catalog from what was on disk. A file deleted by accident
+was therefore forgotten by the next scan, and a restore after that could only
+say "not in this archive". The product's own description — "lose files by
+accident, and chive rebuilds what is missing" — held only for an owner who
+never scanned twice.
+
+A backed-up entry outlives its file. What keeps this from filling the catalog
+with ghosts is that the evidence is asked again: a file removed from the
+repository is no longer in the pushed branch, so it is dropped, while a file
+merely deleted from the work tree still is, so it is kept. A link cannot be
+asked about once it is gone, so what was recorded stands until the owner says
+`--forget-missing`.
+
+The same reasoning is why a link is not "provably dead" while the catalog can
+rebuild what it points at. Its target was lost; calling the link dead — and
+removable — would turn one accident into two.
+
+## Whose word a catalog is (D40)
+
+`run-command` was "only ever the owner's to call", enforced by reading
+`decided_by` — out of the catalog being restored. A catalog from anywhere can
+say `decided_by = "owner"`. The guard stopped a scan's own guess from calling
+shell, which matters, and stopped nothing a person wrote on purpose.
+
+The distinction that is real is between the catalog this machine's owner built
+here and a file named on the command line. For the second, a yes to the plan
+is not a yes to shell text: it is asked for by name. That does not make an
+archive safe — a package name is as good as a command, to someone who controls
+a package — and the spec says so rather than implying a sandbox.
+
+## Commands run where a person can see and answer them (D39)
+
+A restore ran each command with no input and kept its output for the failure
+message. A package manager that asks "Proceed? [Y/n]" got end-of-file; one that
+needs a password asked nobody. The plan has already been approved by then, so
+the built-in rows pass each manager's own "assume yes" — and the terminal is
+attached anyway, because a password is not something a flag can supply.
+
+`sudo` was spelled into each row. A row now says the command changes the
+system, and chive adds `sudo` only where it is not already root: a container
+is root and has no `sudo`.
+
+`repair` exists because "install" and "put this file back" are different
+requests to most managers. `dnf install` on an installed package does nothing;
+`dnf reinstall` on a package that is not installed fails. A new machine needs
+the first and a damaged one needs the second, so the row carries both and the
+second runs only if the file is still missing.
+
+## The catalog follows its owner (D41)
+
+The marks are the one thing in the catalog nobody can regenerate. A scan had
+been taught not to write over a catalog it could not read; `import` still
+replaced a perfectly good one without a word. And on a new machine the
+imported catalog named the old machine's home, so every later scan was refused
+as "a different tree" — the marks could reach the new machine and never be
+used there. `--adopt` says "this is where that tree lives now", and is refused
+while the old tree is still on the machine, which is the case the refusal was
+written for.
+
+A declaration's name is recorded on the entries it decides because the other
+machine otherwise has nothing to go on: "no recipe named `from-nas`" does not
+say where `from-nas` was defined. A pin exists because a declaration is code
+in every sense that matters.
 
 ## Categories as extension lists
 
@@ -641,6 +820,15 @@ every save — and read by nothing. An index can only pay off by avoiding the
 *parse*, and D9 forbids avoiding the parse — that is what stops a stale index
 impersonating a deleted catalog (#22). Every command reparses the TOML. Delete
 the truth and chive says so (exit 4).
+
+What that costs, measured on 237,673 files (a release build, an M-series
+laptop): the catalog is 104 MB; a scan takes 12 s, of which reading and writing
+the file is a small part; `status` takes 1.1 s; one `mark` — read, re-decide a
+path, write — takes 2.8 s. That is acceptable at this size and would not be at
+ten times it. The bulk of the file is the decline reasons, repeated on every
+hole. Nothing has been done about it: the fix is a change to the one store
+(D9), and the number worth acting on is a real home directory's, not a
+guess.
 
 ## Non-goals
 

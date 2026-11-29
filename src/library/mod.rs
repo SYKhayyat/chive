@@ -86,6 +86,10 @@ pub struct Variant {
     pub needs: Vec<String>,
     #[serde(default)]
     pub when: BTreeMap<String, String>,
+    /// The steps change the system and must run as root. Where chive is not
+    /// root already, each is run through `sudo`, which is then needed too.
+    #[serde(default)]
+    pub root: bool,
     pub steps: Vec<Step>,
     /// Argument values that move this variant ahead of its equals. Set for
     /// manager variants, so the manager that found a package is tried first.
@@ -140,6 +144,14 @@ pub struct Manager {
     #[serde(default = "install_package")]
     pub recipe: String,
     pub install: Vec<String>,
+    /// argv run after `install` when the file is still missing: a manager
+    /// that finds the package already installed has not put a deleted file
+    /// back.
+    #[serde(default)]
+    pub repair: Option<Vec<String>>,
+    /// `install` and `repair` must run as root.
+    #[serde(default)]
+    pub root: bool,
     #[serde(default)]
     needs: Vec<String>,
     #[serde(default)]
@@ -158,6 +170,12 @@ pub struct Manager {
     pub inventory_path: Option<String>,
     #[serde(default)]
     pub territory: Vec<String>,
+    /// argv listing the files of `{package}` that differ from what it ships.
+    #[serde(default)]
+    pub changed: Option<Vec<String>>,
+    /// Regex; capture 1 of a line of `changed`'s output is such a file.
+    #[serde(default)]
+    pub changed_match: Option<String>,
     #[serde(skip)]
     pub origin: String,
 }
@@ -172,11 +190,17 @@ impl Manager {
     }
 
     pub fn needs(&self) -> Vec<String> {
-        if self.needs.is_empty() {
-            self.install.first().cloned().into_iter().collect()
-        } else {
-            self.needs.clone()
+        if !self.needs.is_empty() {
+            return self.needs.clone();
         }
+        let mut programs: Vec<String> = Vec::new();
+        for argv in std::iter::once(&self.install).chain(&self.repair) {
+            match argv.first() {
+                Some(program) if !programs.contains(program) => programs.push(program.clone()),
+                _ => {}
+            }
+        }
+        programs
     }
 
     /// The program a scan must find on PATH before asking this manager
@@ -196,11 +220,15 @@ impl Manager {
             when: [("kind".to_string(), self.kind().to_string())]
                 .into_iter()
                 .collect(),
-            steps: vec![Step {
-                run: self.install.clone(),
-                unless_exists: None,
-                if_still_missing: false,
-            }],
+            root: self.root,
+            steps: std::iter::once((&self.install, false))
+                .chain(self.repair.iter().map(|argv| (argv, true)))
+                .map(|(argv, if_still_missing)| Step {
+                    run: argv.clone(),
+                    unless_exists: None,
+                    if_still_missing,
+                })
+                .collect(),
             prefer: [("manager".to_string(), self.name.clone())]
                 .into_iter()
                 .collect(),
@@ -506,11 +534,19 @@ fn check_manager_row(m: &Manager) -> std::result::Result<(), String> {
     if m.install.is_empty() || m.install[0].is_empty() {
         return Err(at("`install` is empty".into()));
     }
-    for text in &m.install {
-        for token in template::tokens(text) {
+    if m.repair
+        .as_ref()
+        .is_some_and(|argv| argv.is_empty() || argv[0].is_empty())
+    {
+        return Err(at("`repair` is empty".into()));
+    }
+    for (field, argv) in
+        std::iter::once(("install", &m.install)).chain(m.repair.iter().map(|argv| ("repair", argv)))
+    {
+        for token in argv.iter().flat_map(|text| template::tokens(text)) {
             if token != "package" {
                 return Err(at(format!(
-                    "`install` names `{{{token}}}`; the only token there is {{package}}"
+                    "`{field}` names `{{{token}}}`; the only token there is {{package}}"
                 )));
             }
         }
@@ -557,6 +593,16 @@ fn check_manager_row(m: &Manager) -> std::result::Result<(), String> {
         || m.inventory_path.is_some()
     {
         return Err(at("`inventory_*` has no `inventory` to read".into()));
+    }
+    regex("changed_match", &m.changed_match)?;
+    match (&m.changed, &m.changed_match) {
+        (None, None) => {}
+        (Some(argv), Some(_)) if !argv.is_empty() => {}
+        _ => {
+            return Err(at(
+                "`changed` needs a program and a `changed_match`, and neither stands alone".into(),
+            ));
+        }
     }
     Ok(())
 }

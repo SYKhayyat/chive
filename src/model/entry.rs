@@ -50,7 +50,15 @@ pub enum Decision {
     NeedsBackup {
         declined: BTreeMap<String, String>,
     },
-    NotNeeded,
+    NotNeeded {
+        /// Whether `clean` may delete it. "Don't bother backing this up" and
+        /// "delete this" are different things to say, and only the second
+        /// sets this.
+        removable: bool,
+        /// For a link chive found pointing at nothing: where it pointed.
+        /// Deleting the link would otherwise delete the only record of that.
+        dead_link_to: Option<String>,
+    },
 }
 
 impl Decision {
@@ -64,8 +72,34 @@ impl Decision {
         match self {
             Decision::BackedUp(_) => State::BackedUp,
             Decision::NeedsBackup { .. } => State::NeedsBackup,
-            Decision::NotNeeded => State::NotNeeded,
+            Decision::NotNeeded { .. } => State::NotNeeded,
         }
+    }
+
+    /// Not needed, and not to be deleted either.
+    pub fn kept() -> Self {
+        Decision::NotNeeded {
+            removable: false,
+            dead_link_to: None,
+        }
+    }
+
+    /// Not needed, and `clean` may delete it.
+    pub fn removable() -> Self {
+        Decision::NotNeeded {
+            removable: true,
+            dead_link_to: None,
+        }
+    }
+
+    pub fn is_removable(&self) -> bool {
+        matches!(
+            self,
+            Decision::NotNeeded {
+                removable: true,
+                ..
+            }
+        )
     }
 }
 
@@ -85,6 +119,9 @@ pub struct FileEntry {
     pub path: String,
     pub decision: Decision,
     pub decided_by: DecidedBy,
+    /// The declaration whose `[[backup]]` row decided this, as the owner
+    /// named it. A machine that has not loaded it can then say which to load.
+    pub declaration: Option<String>,
     pub category: Option<Category>,
     pub seen: Seen,
 }
@@ -118,6 +155,7 @@ mod entry_tests {
             path: "a".into(),
             decision,
             decided_by: DecidedBy::Chive,
+            declaration: None,
             category: None,
             seen: Seen::default(),
         }
@@ -131,7 +169,9 @@ mod entry_tests {
             State::BackedUp
         );
         assert_eq!(entry(Decision::hole()).state(), State::NeedsBackup);
-        assert_eq!(entry(Decision::NotNeeded).state(), State::NotNeeded);
+        assert_eq!(entry(Decision::kept()).state(), State::NotNeeded);
+        assert!(Decision::removable().is_removable());
+        assert!(!Decision::kept().is_removable());
         assert_eq!(
             entry(Decision::BackedUp(call.clone())).recipe(),
             Some(&call)

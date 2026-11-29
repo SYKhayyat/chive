@@ -44,7 +44,7 @@ fn the_same_archive_runs_a_different_manager_on_a_different_machine() {
     );
 
     let b = machine_like_a_without("resolve_b", &["alt-install"]);
-    let out = b.restore_exits(0, &archive, &["--yes"]);
+    let out = b.restore_exits(0, &archive, &["--run-commands", "--yes"]);
 
     assert_eq!(
         b.calls(),
@@ -67,7 +67,7 @@ fn the_same_archive_runs_a_different_manager_on_a_different_machine() {
 fn the_manager_that_found_the_package_is_preferred_where_it_exists() {
     let (_a, archive) = machine_a("resolve_prefer_a");
     let b = machine_like_a_without("resolve_prefer_b", &["alt-install", "pm-install"]);
-    b.restore_exits(0, &archive, &["--yes"]);
+    b.restore_exits(0, &archive, &["--run-commands", "--yes"]);
     assert_eq!(b.calls(), ["pm-install tool"]);
 }
 
@@ -76,7 +76,7 @@ fn a_machine_that_cannot_resolve_a_recipe_is_told_in_the_plan_before_anything_ru
     let (_a, archive) = machine_a("resolve_none_a");
     let c = machine_like_a_without("resolve_none_c", &[]);
 
-    let plan = c.restore_exits(3, &archive, &["--dry-run"]);
+    let plan = c.restore_exits(3, &archive, &["--run-commands", "--dry-run"]);
     assert!(plan.contains("Refused"), "{plan}");
     for path in ["opt/tool/bin/tool", "opt/tool/share/doc"] {
         assert!(plan.contains(path), "the refusal names {path}:\n{plan}");
@@ -96,7 +96,7 @@ fn applying_refuses_the_unresolvable_by_name_and_still_restores_the_rest() {
     let (_a, archive) = machine_a("resolve_partial_a");
     let c = machine_like_a_without("resolve_partial_c", &[]);
 
-    let out = c.restore_exits(3, &archive, &["--yes"]);
+    let out = c.restore_exits(3, &archive, &["--run-commands", "--yes"]);
     assert!(
         c.calls().is_empty(),
         "nothing was attempted for the entries that cannot be resolved here"
@@ -118,7 +118,7 @@ fn a_built_in_manager_is_resolved_the_same_way() {
 
     let with_cargo = Env::with_tools("resolve_cargo_b", &["cargo"]);
     with_cargo.crate_bin("ripgrep", "rg");
-    with_cargo.restore_exits(0, archive.to_str().unwrap(), &["--yes"]);
+    with_cargo.restore_exits(0, archive.to_str().unwrap(), &["--run-commands", "--yes"]);
     assert_eq!(with_cargo.read(".cargo/bin/rg").trim(), "built by cargo");
     assert!(
         with_cargo
@@ -129,7 +129,11 @@ fn a_built_in_manager_is_resolved_the_same_way() {
     );
 
     let without = Env::new("resolve_cargo_c");
-    let plan = without.restore_exits(3, archive.to_str().unwrap(), &["--dry-run"]);
+    let plan = without.restore_exits(
+        3,
+        archive.to_str().unwrap(),
+        &["--run-commands", "--dry-run"],
+    );
     assert!(
         plan.contains("install-package: needs cargo, which is not on this machine"),
         "{plan}"
@@ -164,7 +168,11 @@ steps = [{ run = ["sh", "-c", "echo {key} > \"$0\"", "{dest}"] }]
     let archive = a.catalog_file();
 
     let b = Env::new("resolve_unknown_b");
-    let plan = b.restore_exits(3, archive.to_str().unwrap(), &["--dry-run"]);
+    let plan = b.restore_exits(
+        3,
+        archive.to_str().unwrap(),
+        &["--run-commands", "--dry-run"],
+    );
     assert!(
         plan.contains("from-vault: no recipe named `from-vault` in this machine's library"),
         "{plan}"

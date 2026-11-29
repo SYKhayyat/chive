@@ -25,7 +25,12 @@ fn a_catalog_whose_paths_escape_the_root_is_refused_whole() {
     let env = Env::new("contain_import");
     env.put("tree/keep", "x");
     let tree = env.home.join("tree");
-    for evil in ["../../outside.txt", "/etc/passwd", "a/../../b", "a\\b"] {
+    for evil in [
+        "../../outside.txt",
+        "/etc/passwd",
+        "a/../../b",
+        "a\\..\\..\\b",
+    ] {
         let archive = crafted(&env, tree.to_str().unwrap(), &command_entry(evil));
         for verb in [
             vec!["import", "--from", &archive],
@@ -85,9 +90,12 @@ fn clean_refuses_outright_when_a_path_leaves_the_root_through_a_link() {
     std::fs::write(outside.join("victim.txt"), "x").unwrap();
     env.put("junk.bin", "x");
     env.scan();
-    env.ok(&["mark", "junk.bin", "not-needed"]);
+    env.ok(&["mark", "junk.bin", "not-needed", "--removable"]);
     env.symlink("sub", &outside);
-    env.ok(&["mark", "sub/victim.txt", "not-needed"]);
+    let refused = env.exits(3, &["mark", "sub/victim.txt", "not-needed", "--removable"]);
+    assert!(refused.contains("is not inside"), "{refused}");
+    // What the verb refuses, a hand-edited catalog can still say.
+    env.hand_mark("sub/victim.txt", "mark = \"not-needed\"\nremovable = true");
 
     let out = env.exits(3, &["clean", "--force"]);
     assert!(outside.join("victim.txt").exists(), "{out}");
@@ -106,7 +114,7 @@ fn a_recipe_argument_cannot_carry_a_command_out_of_the_root() {
         format!(
             "[[files]]\npath = {path:?}\nstate = \"backed-up\"\ndecided_by = \"chive\"\n\
              recipe = \"checkout-repo\"\nsize = 1\n[files.args]\nrepo = {repo:?}\nfile = {file:?}\n\
-             url = \"https://example.com/x.git\"\n"
+             url = \"https://example.com/x.git\"\nbranch = \"main\"\n"
         )
     };
     let archive = crafted(
@@ -158,8 +166,8 @@ fn a_file_name_the_shell_would_act_on_is_never_spliced_into_a_command() {
 fn the_scan_root_is_recorded_resolved_and_a_second_tree_is_refused() {
     let env = Env::new("contain_scan_root");
     env.put("sub/a.txt", "x");
-    // The harness runs chive from the directory above the home.
-    env.ok(&["scan", "home"]);
+    // The harness runs chive from inside the home.
+    env.ok(&["scan", "."]);
     assert!(
         env.catalog_text()
             .contains(&format!("root = {:?}", env.home.to_str().unwrap())),

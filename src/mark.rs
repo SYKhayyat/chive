@@ -60,6 +60,9 @@ pub struct Mark {
     pub recipe: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub args: BTreeMap<String, String>,
+    /// With `not-needed`: `clean` may delete it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removable: bool,
 }
 
 impl Mark {
@@ -70,6 +73,7 @@ impl Mark {
             mark: MarkKind::BackedUp,
             recipe: Some(call.recipe),
             args: call.args,
+            removable: false,
         }
     }
 
@@ -80,7 +84,23 @@ impl Mark {
             mark,
             recipe: None,
             args: BTreeMap::new(),
+            removable: false,
         }
+    }
+
+    /// Not needed, and `clean` may delete it.
+    pub fn removable(path: impl Into<String>) -> Self {
+        Mark {
+            removable: true,
+            ..Mark::plain(path, MarkKind::NotNeeded)
+        }
+    }
+
+    /// Whether this mark speaks for everything below its path as well. A
+    /// state with nothing attached does; a recipe is for one file, and
+    /// `guess-first` and `unmarked` are about one path's own mark.
+    pub fn covers_what_is_below(&self) -> bool {
+        matches!(self.mark, MarkKind::NeedsBackup | MarkKind::NotNeeded)
     }
 
     pub fn call(&self) -> Option<RecipeCall> {
@@ -92,6 +112,14 @@ impl Mark {
 
     /// A `backed-up` mark names a recipe; no other mark may carry one.
     pub fn check(&self) -> Result<()> {
+        if self.removable && self.mark != MarkKind::NotNeeded {
+            return Err(Error::Catalog(format!(
+                "mark {} on {:?} is `{}` and removable; only a `not-needed` file can be",
+                self.seq,
+                self.path,
+                self.mark.as_str()
+            )));
+        }
         let ok = match self.mark {
             MarkKind::BackedUp => self.recipe.as_deref().is_some_and(|r| !r.is_empty()),
             _ => self.recipe.is_none() && self.args.is_empty(),
@@ -159,13 +187,46 @@ impl MarkLog {
         mark
     }
 
-    /// Every marked path with the mark that governs it.
-    pub fn governing(&self) -> BTreeMap<&str, &Mark> {
-        let mut out = BTreeMap::new();
+    /// Every marked path with the newest mark on it.
+    pub fn governing(&self) -> Governing<'_> {
+        let mut newest = BTreeMap::new();
         for mark in &self.marks {
-            out.insert(mark.path.as_str(), mark);
+            newest.insert(mark.path.as_str(), mark);
         }
-        out
+        Governing { newest }
+    }
+}
+
+/// The newest mark on every marked path, and the rule for which of them
+/// speaks for a given file: the deepest one that has something to say.
+pub struct Governing<'a> {
+    newest: BTreeMap<&'a str, &'a Mark>,
+}
+
+impl<'a> Governing<'a> {
+    /// The mark that decides `path`: its own, unless that was taken back, and
+    /// otherwise the nearest folder above it that the owner put in a state.
+    pub fn of(&self, path: &str) -> Option<&'a Mark> {
+        if let Some(own) = self.newest.get(path).copied() {
+            if own.mark != MarkKind::Unmarked {
+                return Some(own);
+            }
+        }
+        let mut above = path;
+        while let Some((parent, _)) = above.rsplit_once('/') {
+            if let Some(mark) = self.newest.get(parent).copied() {
+                if mark.covers_what_is_below() {
+                    return Some(mark);
+                }
+            }
+            above = parent;
+        }
+        None
+    }
+
+    /// Every path that carries a mark of its own.
+    pub fn paths(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.newest.keys().copied()
     }
 }
 
@@ -208,7 +269,7 @@ mod mark_log_tests {
         log.append(Mark::backed_up("x", how()));
         log.append(Mark::plain("x", MarkKind::NotNeeded));
         assert_eq!(log.latest("x").unwrap().mark, MarkKind::NotNeeded);
-        assert_eq!(log.governing()["x"].mark, MarkKind::NotNeeded);
+        assert_eq!(log.governing().of("x").unwrap().mark, MarkKind::NotNeeded);
     }
 
     #[test]

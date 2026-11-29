@@ -56,6 +56,11 @@ git config user.email a@b; git config user.name x
 printf 'm\n' > tracked.md
 printf 'd\n' > nested/deep.toml
 git add -A; git commit -qm seed
+# A file is backed up by git only if a pushed branch holds it, so the fixture
+# has a remote and has pushed to it.
+git init -q --bare /root/origin.git
+git remote add origin /root/origin.git
+git push -q -u origin HEAD
 cd /
 ln -s "$(command -v jq)" /root/fix/pkglink
 printf 'o\n' > /root/fix/work~
@@ -98,7 +103,7 @@ tracked="$(state_of repo/tracked.md)"
 [ "$tracked" = "backed-up" ] && ok "a git-tracked file at the repo root is backed up" \
     || fail "repo/tracked.md is not backed up: got [$tracked]"
 case "$(recipe_of repo/tracked.md)" in
-    "checkout-repo file=tracked.md repo=repo"*) ok "its recipe is checkout-repo, addressed inside the root" ;;
+    "checkout-repo branch="*" file=tracked.md repo=repo url=/root/origin.git") ok "its recipe is checkout-repo, addressed inside the root" ;;
     *) fail "repo/tracked.md recipe: got [$(recipe_of repo/tracked.md)]" ;;
 esac
 
@@ -106,7 +111,7 @@ nested="$(state_of repo/nested/deep.toml)"
 [ "$nested" = "backed-up" ] && ok "a git-tracked NESTED file is backed up" \
     || fail "repo/nested/deep.toml is not backed up: got [$nested]"
 case "$(recipe_of repo/nested/deep.toml)" in
-    "checkout-repo file=nested/deep.toml repo=repo"*) ok "the nested file is named by its path inside the repo" ;;
+    "checkout-repo branch="*" file=nested/deep.toml repo=repo url=/root/origin.git") ok "the nested file is named by its path inside the repo" ;;
     *) fail "repo/nested/deep.toml recipe: got [$(recipe_of repo/nested/deep.toml)]" ;;
 esac
 

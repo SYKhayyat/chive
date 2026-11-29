@@ -17,12 +17,6 @@ pub enum State {
 impl State {
     pub const ALL: [State; 3] = [State::BackedUp, State::NeedsBackup, State::NotNeeded];
 
-    /// `clean` may remove a file only in this state. A hole is never cleanable:
-    /// chive failing to explain a file is not consent to delete it.
-    pub fn is_cleanable(self) -> bool {
-        matches!(self, State::NotNeeded)
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             State::BackedUp => "backed-up",
@@ -83,13 +77,6 @@ impl fmt::Display for DecidedBy {
 #[cfg(test)]
 mod state_tests {
     use super::*;
-
-    #[test]
-    fn only_not_needed_is_cleanable() {
-        assert!(State::NotNeeded.is_cleanable());
-        assert!(!State::BackedUp.is_cleanable());
-        assert!(!State::NeedsBackup.is_cleanable());
-    }
 
     #[test]
     fn every_state_round_trips_through_its_spelling_and_serde() {

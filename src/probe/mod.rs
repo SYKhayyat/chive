@@ -26,13 +26,17 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Asked {
     pub claim: Option<RecipeCall>,
-    /// Recipe name to the reason it declined, for every recipe asked before the
-    /// claim (or all of them, when nothing claimed).
     pub declined: BTreeMap<String, String>,
+    /// Inside a git work tree whose ignore rules match the file.
+    pub git_ignored: bool,
+    /// Inside a git work tree that has not been told about the file, and
+    /// whose ignore rules do not match it.
+    pub git_untracked: bool,
+    /// Recipes that had no way of answering, as opposed to answering no.
+    pub could_not_say: Vec<String>,
 }
 
 impl Asked {
-    /// The owning package, when a package manager made the claim.
     pub fn package(&self) -> Option<&str> {
         self.claim
             .as_ref()
@@ -71,7 +75,7 @@ impl<'a> Ladder<'a> {
                 )?),
                 Guess::Git => Prober::Git(git::GitProber::new(&recipe.name, runner, scan_root)),
                 Guess::Symlink => {
-                    Prober::Symlink(symlink::SymlinkProber::new(&recipe.name, scan_root))
+                    Prober::Symlink(symlink::SymlinkProber::new(&recipe.name, scan_root, home))
                 }
             };
             rungs.push((recipe.name.clone(), prober));
@@ -79,12 +83,48 @@ impl<'a> Ladder<'a> {
         Ok(Ladder { rungs })
     }
 
+    /// The recipe that claims symbolic links, if the library has one.
+    pub fn recipe_for_links(&self) -> Option<&str> {
+        self.rungs.iter().find_map(|(recipe, prober)| {
+            matches!(prober, Prober::Symlink(_)).then_some(recipe.as_str())
+        })
+    }
+
+    /// Ask every recipe about a file that is on disk.
     pub fn ask(&self, abs: &Path) -> Asked {
+        self.ask_about(abs, true)
+    }
+
+    /// Ask about a path where nothing is any more. Only evidence that does
+    /// not need the file can answer: a package manager's records, a pushed
+    /// branch. A recipe that reads the file itself lands in `could_not_say`.
+    pub fn ask_absent(&self, abs: &Path) -> Asked {
+        self.ask_about(abs, false)
+    }
+
+    fn ask_about(&self, abs: &Path, here: bool) -> Asked {
         let mut asked = Asked::default();
+        // Asked up front, not at its turn on the ladder: the owner's rules see
+        // these facts whichever recipe ends up claiming the file.
+        let mut standing = self.rungs.iter().find_map(|(_, prober)| match prober {
+            Prober::Git(p) => Some(p.standing(abs, here)),
+            _ => None,
+        });
+        if let Some(git::Standing::Untracked { ignored }) = &standing {
+            asked.git_ignored = *ignored;
+            asked.git_untracked = !*ignored;
+        }
         for (recipe, prober) in &self.rungs {
             let answer = match prober {
-                Prober::Package(p) => p.ask(abs),
-                Prober::Git(p) => p.ask(abs),
+                Prober::Package(p) => p.ask(abs, here),
+                Prober::Git(p) => match standing.take() {
+                    Some(standing) => git::GitProber::answer(standing),
+                    None => p.ask(abs),
+                },
+                Prober::Symlink(_) if !here => {
+                    asked.could_not_say.push(recipe.clone());
+                    continue;
+                }
                 Prober::Symlink(p) => p.ask(abs),
             };
             match answer {

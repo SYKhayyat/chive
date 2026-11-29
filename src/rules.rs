@@ -34,7 +34,6 @@ const MAX_ARRAY_ITEMS: usize = 100_000;
 const MAX_MAP_ITEMS: usize = 100_000;
 
 use crate::error::{Error, Result};
-use crate::model::State;
 
 /// One configured rule.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -71,6 +70,22 @@ pub struct Facts {
     /// Offered to scripts as `package_name`: `package` is a reserved word in
     /// Rhai, so a rule naming it does not compile.
     pub package: String,
+    /// Inside a git work tree whose ignore rules match the file.
+    pub git_ignored: bool,
+    /// Inside a git work tree that has not been told about the file and does
+    /// not ignore it either: new work nobody has committed.
+    pub git_untracked: bool,
+}
+
+/// What a rule may say about a file. It cannot say a file is backed up: a
+/// rule has no way of saying how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Says {
+    NeedsBackup,
+    /// Don't bother backing it up; leave it where it is.
+    NotNeeded,
+    /// Don't bother backing it up, and `clean` may delete it.
+    Removable,
 }
 
 /// The compiled rule set. Scripts are compiled once per scan rather than once
@@ -114,7 +129,7 @@ impl Rules {
 
     /// The first rule with an opinion wins, so rule order in the config is the
     /// precedence the owner wrote.
-    pub fn evaluate<'r>(&'r self, facts: &Facts) -> Result<Option<(State, &'r str)>> {
+    pub fn evaluate<'r>(&'r self, facts: &Facts) -> Result<Option<(Says, &'r str)>> {
         if self.scripts.is_empty() {
             return Ok(None);
         }
@@ -125,13 +140,16 @@ impl Rules {
         scope.push("is_symlink", facts.is_symlink);
         scope.push("link_resolves", facts.link_resolves);
         scope.push("package_name", facts.package.clone());
+        scope.push("git_ignored", facts.git_ignored);
+        scope.push("git_untracked", facts.git_untracked);
 
         for (label, ast) in &self.scripts {
             let out: Dynamic = self
                 .engine
                 .eval_ast_with_scope(&mut scope, ast)
                 .map_err(|e| Error::Config(format!("{label}: {e}")))?;
-            if let Some(v) = as_state(&out)? {
+            let said = as_says(&out).map_err(|e| Error::Config(format!("{label}: {e}")))?;
+            if let Some(v) = said {
                 return Ok(Some((v, label)));
             }
         }
@@ -144,24 +162,29 @@ impl Rules {
 /// A unit (`()`) means "no opinion" and moves to the next rule. A state name
 /// claims the path. Anything else is an error: a rule returning the wrong thing
 /// would otherwise pass silently and change what every later file becomes.
-fn as_state(value: &Dynamic) -> Result<Option<State>> {
+fn as_says(value: &Dynamic) -> std::result::Result<Option<Says>, String> {
     if value.is_unit() {
         return Ok(None);
     }
     let rendered = value.clone().into_string().unwrap_or_default();
     match rendered.as_str() {
-        "backed-up" => Ok(Some(State::BackedUp)),
-        "needs-backup" => Ok(Some(State::NeedsBackup)),
-        "not-needed" => Ok(Some(State::NotNeeded)),
-        other => Err(Error::Config(format!(
-            "rule returned {other:?}; expected \"backed-up\", \"needs-backup\", \
-             \"not-needed\", or () for no opinion"
-        ))),
+        "needs-backup" => Ok(Some(Says::NeedsBackup)),
+        "not-needed" => Ok(Some(Says::NotNeeded)),
+        "removable" => Ok(Some(Says::Removable)),
+        "backed-up" => Err(
+            "rule returned \"backed-up\", but a rule cannot say how a file is backed up; \
+             mark the file, or declare a recipe for it, and return () here"
+                .to_string(),
+        ),
+        other => Err(format!(
+            "rule returned {other:?}; expected \"needs-backup\", \"not-needed\", \
+             \"removable\", or () for no opinion"
+        )),
     }
 }
 
 /// The facts a rule sees, gathered from a path on disk.
-pub fn facts_for(abs: &Path, rel: &str, size: i64, package: Option<&str>) -> Facts {
+pub fn facts_for(abs: &Path, rel: &str, size: i64, asked: &crate::probe::Asked) -> Facts {
     let meta = std::fs::symlink_metadata(abs).ok();
     let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
     Facts {
@@ -175,7 +198,9 @@ pub fn facts_for(abs: &Path, rel: &str, size: i64, package: Option<&str>) -> Fac
             .to_ascii_lowercase(),
         is_symlink,
         link_resolves: crate::probe::dead::link_resolves_for_rule(abs),
-        package: package.unwrap_or_default().to_string(),
+        package: asked.package().unwrap_or_default().to_string(),
+        git_ignored: asked.git_ignored,
+        git_untracked: asked.git_untracked,
     }
 }
 
@@ -209,7 +234,7 @@ mod rules_tests {
         let r = rules(&[r#"if path.ends_with(".apk") { "not-needed" } else { () }"#]);
         assert_eq!(
             r.evaluate(&facts("pkg.apk")).unwrap().unwrap().0,
-            State::NotNeeded
+            Says::NotNeeded
         );
     }
 
@@ -227,7 +252,7 @@ mod rules_tests {
         ]);
         assert_eq!(
             r.evaluate(&facts("pkg.apk")).unwrap().unwrap().0,
-            State::NotNeeded,
+            Says::NotNeeded,
             "an earlier match must not be overridden by a later catch-all"
         );
     }
@@ -240,20 +265,35 @@ mod rules_tests {
     }
 
     #[test]
-    fn rules_can_return_any_of_the_three_states() {
+    fn a_rule_says_one_of_three_things_and_never_that_a_file_is_backed_up() {
         // One rule each, so no earlier match masks a later one.
         for (script, want) in [
-            (r#""backed-up""#, State::BackedUp),
-            (r#""needs-backup""#, State::NeedsBackup),
-            (r#""not-needed""#, State::NotNeeded),
+            (r#""needs-backup""#, Says::NeedsBackup),
+            (r#""not-needed""#, Says::NotNeeded),
+            (r#""removable""#, Says::Removable),
         ] {
             let r = rules(&[script]);
-            assert_eq!(
-                r.evaluate(&facts("x")).unwrap().unwrap().0,
-                want,
-                "a rule must be able to return {want}"
-            );
+            assert_eq!(r.evaluate(&facts("x")).unwrap().unwrap().0, want);
         }
+        let how = rules(&[r#""backed-up""#]);
+        let why = how.evaluate(&facts("x")).unwrap_err().to_string();
+        assert!(why.contains("cannot say how"), "{why}");
+        assert!(why.contains("r0"), "the rule is named: {why}");
+    }
+
+    #[test]
+    fn a_rule_can_tell_what_git_ignores_from_work_git_has_not_seen() {
+        let r =
+            rules(&[r#"if git_ignored && !path.ends_with(".env") { "not-needed" } else { () }"#]);
+        let mut ignored = facts("proj/.venv/lib/x.py");
+        ignored.git_ignored = true;
+        assert_eq!(r.evaluate(&ignored).unwrap().unwrap().0, Says::NotNeeded);
+        let mut secret = facts("proj/.env");
+        secret.git_ignored = true;
+        assert_eq!(r.evaluate(&secret).unwrap(), None);
+        let mut fresh = facts("proj/new-chapter.md");
+        fresh.git_untracked = true;
+        assert_eq!(r.evaluate(&fresh).unwrap(), None);
     }
 
     #[test]
@@ -264,7 +304,7 @@ mod rules_tests {
         f.link_resolves = false;
         assert_eq!(
             r.evaluate(&f).unwrap().unwrap().0,
-            State::NotNeeded,
+            Says::NotNeeded,
             "a rule may act on link resolution, which the old heuristic could not"
         );
     }
@@ -274,7 +314,7 @@ mod rules_tests {
         let r = rules(&[r#"if package_name == "games" { "not-needed" } else { () }"#]);
         let mut f = facts("usr/bin/x");
         f.package = "games".into();
-        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, State::NotNeeded);
+        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, Says::NotNeeded);
         assert_eq!(r.evaluate(&facts("usr/bin/y")).unwrap(), None);
         let reserved = Rules::compile(&[Rule {
             name: String::new(),
@@ -365,7 +405,7 @@ mod rules_tests {
         let r = rules(&[r#"if path.ends_with(".apk") && size > 0 { "not-needed" } else { () }"#]);
         let mut f = facts("pkg.apk");
         f.size = 1024;
-        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, State::NotNeeded);
+        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, Says::NotNeeded);
     }
 
     #[test]
@@ -384,7 +424,7 @@ mod rules_tests {
         let dir = tempfile::tempdir().unwrap();
         let abs = dir.path().join("FILE.APK");
         std::fs::write(&abs, "x").unwrap();
-        let f = facts_for(&abs, "FILE.APK", 1, None);
+        let f = facts_for(&abs, "FILE.APK", 1, &crate::probe::Asked::default());
         assert_eq!(f.extension, "apk");
     }
 }

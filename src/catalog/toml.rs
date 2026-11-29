@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Skipped};
 use crate::error::{Error, Result};
 use crate::mark::{Mark, MarkLog};
 use crate::model::{Category, DecidedBy, Decision, FileEntry, RecipeCall, Seen, State};
@@ -21,6 +21,8 @@ struct TomlCatalog {
     // An empty list is left out rather than written as `marks = []`: the owner
     // adds a mark by appending a `[[marks]]` table, and that cannot follow a
     // key of the same name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<Skipped>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<TomlFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -49,9 +51,15 @@ struct TomlFile {
     args: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     declined: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    removable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dead_link_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declaration: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     category: Option<Category>,
-    #[serde(default = "default_present")]
+    #[serde(default = "default_present", skip_serializing_if = "is_true")]
     present: bool,
     size: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +68,14 @@ struct TomlFile {
 
 fn default_present() -> bool {
     true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl TomlFile {
@@ -71,7 +87,14 @@ impl TomlFile {
                 BTreeMap::new(),
             ),
             Decision::NeedsBackup { declined } => (None, BTreeMap::new(), declined.clone()),
-            Decision::NotNeeded => (None, BTreeMap::new(), BTreeMap::new()),
+            Decision::NotNeeded { .. } => (None, BTreeMap::new(), BTreeMap::new()),
+        };
+        let (removable, dead_link_to) = match &e.decision {
+            Decision::NotNeeded {
+                removable,
+                dead_link_to,
+            } => (*removable, dead_link_to.clone()),
+            _ => (false, None),
         };
         TomlFile {
             path: e.path.clone(),
@@ -80,6 +103,9 @@ impl TomlFile {
             recipe,
             args,
             declined,
+            removable,
+            dead_link_to,
+            declaration: e.declaration.clone(),
             category: e.category,
             present: e.seen.present,
             size: e.seen.size,
@@ -97,6 +123,12 @@ impl TomlFile {
         };
         if self.size < 0 {
             return refuse("has a negative size");
+        }
+        if self.state != State::NotNeeded && (self.removable || self.dead_link_to.is_some()) {
+            return refuse("is marked removable, or as a dead link, but is not `not-needed`");
+        }
+        if self.declaration.is_some() && self.decided_by != DecidedBy::Declaration {
+            return refuse("names a declaration but was not decided by one");
         }
         let decision = match (self.state, self.recipe.clone()) {
             (State::BackedUp, Some(recipe)) if !recipe.is_empty() => {
@@ -119,12 +151,16 @@ impl TomlFile {
             (State::NotNeeded, None) if !self.declined.is_empty() => {
                 return refuse("is `not-needed` and also lists recipes that declined it");
             }
-            (State::NotNeeded, None) => Decision::NotNeeded,
+            (State::NotNeeded, None) => Decision::NotNeeded {
+                removable: self.removable,
+                dead_link_to: self.dead_link_to.clone(),
+            },
         };
         Ok(FileEntry {
             path: self.path,
             decision,
             decided_by: self.decided_by,
+            declaration: self.declaration,
             category: self.category,
             seen: Seen {
                 present: self.present,
@@ -146,8 +182,15 @@ pub fn write(catalog: &Catalog, path: &Path) -> Result<()> {
 
 /// Parse catalog text. `path` is only for error messages.
 pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
-    let doc: TomlCatalog =
-        toml::from_str(text).map_err(|e| Error::parse(path.to_path_buf(), e.to_string()))?;
+    let doc: TomlCatalog = toml::from_str(text).map_err(|e| match earlier_model(text) {
+        Some(names) => Error::Catalog(format!(
+            "{} was written by an earlier chive: it uses {names}, which this one does not \
+                 read. It is left as it is. docs/spec/decisions.md (D30) lists what each name \
+                 became; rewrite the file by hand, or move it aside and scan again",
+            path.display()
+        )),
+        None => Error::parse(path.to_path_buf(), e.to_string()),
+    })?;
     let files = doc
         .files
         .into_iter()
@@ -161,6 +204,35 @@ pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
         files,
         MarkLog::new(doc.marks, doc.meta.next_seq),
     )
+    .map(|c| c.with_skipped(doc.skipped))
+}
+
+/// The names only a catalog from before the three backup states uses, if
+/// `text` uses any. Said so that the refusal names the reason; nothing here
+/// reads such a catalog.
+fn earlier_model(text: &str) -> Option<String> {
+    let found: Vec<&str> = ["verdict", "verdict_source", "restore_method"]
+        .into_iter()
+        .filter(|key| {
+            text.lines().any(|l| {
+                l.trim_start()
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            })
+        })
+        .chain(
+            text.lines()
+                .any(|l| l.trim() == "[[acts]]")
+                .then_some("[[acts]]"),
+        )
+        .collect();
+    (!found.is_empty()).then(|| {
+        found
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 pub fn to_catalog_string(catalog: &Catalog) -> String {
@@ -171,6 +243,7 @@ pub fn to_catalog_string(catalog: &Catalog) -> String {
             host: catalog.host.clone(),
             next_seq: catalog.marks().next_seq(),
         },
+        skipped: catalog.skipped().to_vec(),
         files: catalog.files().iter().map(TomlFile::from_entry).collect(),
         marks: catalog.marks().marks().to_vec(),
     };
@@ -211,6 +284,7 @@ mod toml_tests {
                 [("repo", "dotfiles"), ("file", "init.el")],
             )),
             decided_by: DecidedBy::Chive,
+            declaration: None,
             category: Some(Category::Code),
             seen: seen(2048),
         };
@@ -222,6 +296,7 @@ mod toml_tests {
                     .collect(),
             },
             decided_by: DecidedBy::Chive,
+            declaration: None,
             category: Some(Category::Image),
             seen: seen(25),
         };

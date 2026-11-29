@@ -11,28 +11,28 @@ use crate::model::FileEntry;
 ///
 /// A path is relative, `/`-separated, and names nothing outside the directory
 /// it is joined to: no `..`, no `.` segments, no empty segments, no absolute
-/// form, no drive prefix, no NUL, and no backslash (a legal filename character
-/// on Unix, but how a Windows-authored catalog would smuggle a second separator
-/// past a `join`).
+/// form, no drive prefix, no NUL. A backslash is allowed as a character, and
+/// read as a separator too when the segments are checked.
 pub fn escape_reason(path: &str) -> Option<&'static str> {
     if path.is_empty() {
         return Some("paths are non-empty");
     }
-    if path.contains('\\') {
-        return Some("catalog paths are /-separated");
-    }
     if path.contains('\0') {
         return Some("paths never contain NUL");
     }
-    for seg in path.split('/') {
+    // A backslash is an ordinary character in a Unix file name and a
+    // separator on Windows. The catalog travels between the two, so a path is
+    // held to the rule under both readings: whichever machine joins it, no
+    // segment climbs.
+    for seg in path.split(['/', '\\']) {
         match seg {
-            "" => return Some("segments are non-empty (no `//`)"),
+            "" => return Some("segments are non-empty (no `//`, no `\\\\`)"),
             "." => return Some("no `.` segments"),
             ".." => return Some("`..` cannot be joined safely"),
             _ => {}
         }
     }
-    let first = path.split('/').next().unwrap_or("");
+    let first = path.split(['/', '\\']).next().unwrap_or("");
     let bytes = first.as_bytes();
     if bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
         return Some("no drive-letter prefixes");
@@ -229,6 +229,18 @@ pub struct Catalog {
     /// Sorted by `path`.
     files: Vec<FileEntry>,
     marks: MarkLog,
+    skipped: Vec<Skipped>,
+}
+
+/// Something the last scan met and could not put in a state: a directory it
+/// was not allowed to read, a name no catalog can hold. Recorded so that
+/// "every file is accounted for" stays true when it is not the whole truth.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skipped {
+    /// As the scan saw it. Not a catalog path: it may not be writable as one.
+    pub path: String,
+    pub why: String,
 }
 
 impl Catalog {
@@ -264,7 +276,17 @@ impl Catalog {
             host,
             files,
             marks,
+            skipped: Vec::new(),
         })
+    }
+
+    pub fn with_skipped(mut self, skipped: Vec<Skipped>) -> Self {
+        self.skipped = skipped;
+        self
+    }
+
+    pub fn skipped(&self) -> &[Skipped] {
+        &self.skipped
     }
 
     pub fn marks(&self) -> &MarkLog {
@@ -324,7 +346,20 @@ impl Catalog {
                 .cloned()
                 .collect(),
             marks: self.marks.clone(),
+            skipped: self.skipped.clone(),
         }
+    }
+
+    /// The same catalog with every entry below the directory `dir` replaced
+    /// by `files`.
+    pub fn with_subtree(&self, dir: &str, files: Vec<FileEntry>) -> Result<Catalog> {
+        let below = format!("{dir}/");
+        let mut next = self.clone();
+        next.files.retain(|e| !e.path.starts_with(&below));
+        for entry in files {
+            next.upsert(entry)?;
+        }
+        Ok(next)
     }
 }
 
@@ -349,6 +384,7 @@ mod catalog_tests {
             path: path.into(),
             decision: Decision::hole(),
             decided_by: DecidedBy::Chive,
+            declaration: None,
             category: Some(Category::Document),
             seen: Seen {
                 present: true,
@@ -387,6 +423,13 @@ mod catalog_tests {
     }
 
     #[test]
+    fn a_backslash_is_a_character_in_a_name_until_it_is_used_to_climb() {
+        // systemd writes unit files named like this by the dozen.
+        assert!(cat("/r", vec![entry("units/dev-disk-by\\x2duuid.device")]).is_ok());
+        assert!(cat("/r", vec![entry("a\\win")]).is_ok());
+    }
+
+    #[test]
     fn escapes_are_refused_at_construction() {
         for evil in [
             "../outside.txt",
@@ -394,8 +437,11 @@ mod catalog_tests {
             "./hidden",
             "a/./b",
             "/etc/passwd",
-            "a\\win",
+            "a\\..\\b",
+            "..\\b",
+            "a\\\\b",
             "C:/Users/x",
+            "C:\\Users\\x",
             "",
             "a/../b",
             "a//b",

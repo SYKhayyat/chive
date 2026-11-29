@@ -11,17 +11,20 @@
 //! 5. provably dead — `not-needed`;
 //! 6. otherwise a hole, recorded with why each recipe declined.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use walkdir::{DirEntry, WalkDir};
+use walkdir::WalkDir;
 
+use crate::catalog::{Skipped, escape_reason};
 use crate::config::Config;
 use crate::error::Result;
 use crate::library::Library;
 use crate::mark::{Mark, MarkKind, MarkLog};
 use crate::model::{DecidedBy, Decision, FileEntry, Seen, State, classify};
 use crate::probe::{Asked, Ladder, dead};
-use crate::rules::{self, Rules};
+use crate::rules::{self, Rules, Says};
 
 pub struct Scanner<'a> {
     library: &'a Library,
@@ -34,6 +37,33 @@ pub struct Scanner<'a> {
     /// matched on the resolved path: the thing to exclude is *that* directory,
     /// not every directory sharing its name.
     skip_dirs: &'a [PathBuf],
+    /// Paths the catalog had a recipe for when this scan began.
+    owed: HashSet<String>,
+}
+
+/// Everything one walk found, including what it could not account for.
+#[derive(Debug, Default)]
+pub struct Scanned {
+    pub files: Vec<FileEntry>,
+    /// What was met and could not be put in a state, and why.
+    pub skipped: Vec<Skipped>,
+    /// Directories not entered because of their name: the name, then where.
+    pub ignored: BTreeMap<String, Vec<String>>,
+    /// Backed-up paths the last scan saw that are not here any more.
+    pub missing: Vec<String>,
+}
+
+/// What a scan is given besides the tree.
+pub struct Request<'r> {
+    pub marks: &'r MarkLog,
+    /// What the last scan recorded. A backed-up file that has since vanished
+    /// is exactly what the archive is for, so it is carried forward from here
+    /// instead of being forgotten.
+    pub previous: &'r [FileEntry],
+    /// Drop backed-up files that are gone instead of carrying them forward.
+    pub forget_missing: bool,
+    /// Walk only this directory (a catalog path) rather than the whole root.
+    pub under: Option<&'r str>,
 }
 
 impl<'a> Scanner<'a> {
@@ -52,45 +82,157 @@ impl<'a> Scanner<'a> {
             rules,
             extra_ignore,
             skip_dirs,
+            owed: HashSet::new(),
         }
     }
 
+    /// Tell the scanner what the catalog already knows how to rebuild. A link
+    /// whose target has gone missing is not dead while the archive still owes
+    /// that target: restoring it brings the link back to life.
+    pub fn knowing(mut self, previous: &[FileEntry]) -> Self {
+        self.owed = previous
+            .iter()
+            .filter(|e| e.recipe().is_some())
+            .map(|e| e.path.clone())
+            .collect();
+        self
+    }
+
     /// One entry per file under `root`, plus one for every path the owner has
-    /// spoken for — by mark or by declaration — that the walk did not reach.
-    /// A recipe for a file that is not here yet is how a new machine is planned.
-    pub fn scan(&self, root: &Path, marks: &MarkLog) -> Result<Vec<FileEntry>> {
-        let governing = marks.governing();
-        let mut out = Vec::new();
-        let mut walked = std::collections::HashSet::new();
-        let walker = WalkDir::new(root)
+    /// spoken for — by mark or by declaration — that the walk did not reach,
+    /// plus every backed-up file that was here last time and is not now.
+    pub fn scan(&self, root: &Path, request: &Request) -> Result<Scanned> {
+        let governing = request.marks.governing();
+        let within = |path: &str| match request.under {
+            Some(dir) => path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/')),
+            None => true,
+        };
+        let start = match request.under {
+            Some(dir) => root.join(dir),
+            None => root.to_path_buf(),
+        };
+        let mut out = Scanned::default();
+        let mut walked = HashSet::new();
+        let ignored = RefCell::new(BTreeMap::<String, Vec<String>>::new());
+        let walker = WalkDir::new(&start)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|e| self.include(e));
-        for entry in walker.flatten() {
+            .filter_entry(|e| {
+                // The directory being scanned is scanned, whatever it is
+                // called: the ignore list is about what is found inside it.
+                if e.depth() == 0 || !e.file_type().is_dir() {
+                    return true;
+                }
+                if self.skip_dirs.iter().any(|d| e.path().starts_with(d)) {
+                    return false;
+                }
+                let name = e.file_name().to_string_lossy();
+                if self.config.is_ignored(&name) || self.extra_ignore.iter().any(|i| *i == name) {
+                    ignored
+                        .borrow_mut()
+                        .entry(name.into_owned())
+                        .or_default()
+                        .push(shown(root, e.path()));
+                    return false;
+                }
+                true
+            });
+        for item in walker {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(e) => {
+                    out.skipped.push(Skipped {
+                        path: e.path().map(|p| shown(root, p)).unwrap_or_default(),
+                        why: match e.io_error() {
+                            Some(io) => format!("could not be read: {io}"),
+                            None => format!("could not be read: {e}"),
+                        },
+                    });
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
                 continue;
             }
-            let rel = relative(root, entry.path());
-            if let Some(e) = self.entry_for(root, &rel, governing.get(rel.as_str()).copied())? {
-                out.push(e);
+            let rel = match catalog_path(root, entry.path()) {
+                Ok(rel) => rel,
+                Err(why) => {
+                    out.skipped.push(Skipped {
+                        path: shown(root, entry.path()),
+                        why,
+                    });
+                    continue;
+                }
+            };
+            if let Some(e) = self.entry_for(root, &rel, governing.of(&rel))? {
+                out.files.push(e);
             }
             walked.insert(rel);
         }
         let spoken_for = governing
-            .keys()
-            .copied()
+            .paths()
             .chain(self.library.bindings().keys().map(String::as_str));
         for path in spoken_for {
-            if walked.contains(path) {
+            if walked.contains(path) || !within(path) {
                 continue;
             }
-            if let Some(e) = self.entry_for(root, path, governing.get(path).copied())? {
-                out.push(e);
+            if let Some(e) = self.entry_for(root, path, governing.of(path))? {
+                out.files.push(e);
             }
             walked.insert(path.to_string());
         }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
+        for old in request.previous {
+            if request.forget_missing || walked.contains(&old.path) || !within(&old.path) {
+                continue;
+            }
+            if let Some(e) = self.still_owed(root, old, governing.of(&old.path)) {
+                out.missing.push(e.path.clone());
+                out.files.push(e);
+            }
+        }
+        out.files.sort_by(|a, b| a.path.cmp(&b.path));
+        out.missing.sort();
+        out.ignored = ignored.into_inner();
         Ok(out)
+    }
+
+    /// A backed-up file the last scan saw and this one did not: the entry to
+    /// keep for it, or `None` when nothing would bring it back any more.
+    fn still_owed(&self, root: &Path, old: &FileEntry, mark: Option<&Mark>) -> Option<FileEntry> {
+        let was = old.recipe()?;
+        // The owner has since put the path, or a folder above it, in a state.
+        if mark.is_some_and(|m| m.mark.pins().is_some()) {
+            return None;
+        }
+        let abs = root.join(&old.path);
+        if std::fs::symlink_metadata(&abs).is_ok() {
+            // Something is there; the walk just did not catalog it (it sits
+            // in a directory that is now ignored).
+            return None;
+        }
+        let asked = self.ladder.ask_absent(&abs);
+        // Evidence that survives the file decides: a package manager's
+        // records, a pushed branch. Where the recipe that claimed it can no
+        // longer be asked — a link, a repository deleted whole — what it said
+        // last time stands.
+        let call = match asked.claim {
+            Some(call) => call,
+            None if asked.could_not_say.contains(&was.recipe) => was.clone(),
+            None => return None,
+        };
+        Some(FileEntry {
+            path: old.path.clone(),
+            decision: Decision::BackedUp(call),
+            decided_by: DecidedBy::Chive,
+            declaration: None,
+            category: old.category,
+            seen: Seen {
+                present: false,
+                ..old.seen.clone()
+            },
+        })
     }
 
     /// What one path is, right now. `None` when it is not on this machine and
@@ -98,6 +240,8 @@ impl<'a> Scanner<'a> {
     ///
     /// The single owner of this question. A scan and every verb go through
     /// here, so a rescan can never disagree with what a verb just wrote.
+    ///
+    /// `mark` is the mark that governs the path: its own, or a folder's.
     pub fn entry_for(
         &self,
         root: &Path,
@@ -105,20 +249,30 @@ impl<'a> Scanner<'a> {
         mark: Option<&Mark>,
     ) -> Result<Option<FileEntry>> {
         let abs = root.join(rel);
-        let seen = see(&abs);
+        let meta = std::fs::symlink_metadata(&abs).ok();
+        let seen = see(meta.as_ref());
         let category = classify(rel);
         let entry = |decision: Decision, decided_by: DecidedBy| FileEntry {
             path: rel.to_string(),
             decision,
             decided_by,
+            declaration: None,
             category,
             seen: seen.clone(),
         };
 
+        let recipe_of_its_own = mark.is_some_and(|m| m.mark == MarkKind::BackedUp);
+        if meta.as_ref().is_some_and(|m| m.is_dir()) && !recipe_of_its_own {
+            // A directory is where files are, not a file: what the owner said
+            // about it is recorded on each file inside.
+            return Ok(None);
+        }
+
         if let Some((mark, state)) = mark.and_then(|m| Some((m, m.mark.pins()?))) {
             let decision = match (state, mark.call()) {
                 (State::BackedUp, Some(call)) => Decision::BackedUp(call),
-                (State::NotNeeded, _) => Decision::NotNeeded,
+                (State::NotNeeded, _) if mark.removable => Decision::removable(),
+                (State::NotNeeded, _) => Decision::kept(),
                 _ => Decision::hole(),
             };
             return Ok(Some(entry(decision, DecidedBy::Owner)));
@@ -130,13 +284,12 @@ impl<'a> Scanner<'a> {
             Asked::default()
         };
 
-        let facts = rules::facts_for(&abs, rel, seen.size, asked.package());
-        if let Some((state, _rule)) = self.rules.evaluate(&facts)? {
-            // A rule cannot say how, so its "backed-up" is a hole of the
-            // owner's until a recipe is marked or declared.
-            let decision = match state {
-                State::NotNeeded => Decision::NotNeeded,
-                State::BackedUp | State::NeedsBackup => Decision::hole(),
+        let facts = rules::facts_for(&abs, rel, seen.size, &asked);
+        if let Some((says, _rule)) = self.rules.evaluate(&facts)? {
+            let decision = match says {
+                Says::NeedsBackup => Decision::hole(),
+                Says::NotNeeded => Decision::kept(),
+                Says::Removable => Decision::removable(),
             };
             return Ok(Some(entry(decision, DecidedBy::Rule)));
         }
@@ -145,16 +298,17 @@ impl<'a> Scanner<'a> {
             .library
             .bindings()
             .get(rel)
-            .map(|b| (b.call.clone(), DecidedBy::Declaration));
-        let guessed = asked.claim.clone().map(|c| (c, DecidedBy::Chive));
+            .map(|b| (b.call.clone(), DecidedBy::Declaration, Some(b.from.clone())));
+        let guessed = asked.claim.clone().map(|c| (c, DecidedBy::Chive, None));
         let guess_first = mark.is_some_and(|m| m.mark == MarkKind::GuessFirst);
         let recipe = if guess_first {
             guessed.or(declared)
         } else {
             declared.or(guessed)
         };
-        if let Some((call, decided_by)) = recipe {
+        if let Some((call, decided_by, declaration)) = recipe {
             let mut e = entry(Decision::BackedUp(call.clone()), decided_by);
+            e.declaration = declaration;
             e.category = category.or(self.library.recipe(&call.recipe).and_then(|r| r.category));
             return Ok(Some(e));
         }
@@ -163,7 +317,17 @@ impl<'a> Scanner<'a> {
             return Ok(None);
         }
         if dead::is_dangling_link(&abs) {
-            return Ok(Some(entry(Decision::NotNeeded, DecidedBy::Chive)));
+            if let Some(call) = self.link_to_something_owed(root, &abs) {
+                return Ok(Some(entry(Decision::BackedUp(call), DecidedBy::Chive)));
+            }
+            let dead = Decision::NotNeeded {
+                removable: true,
+                dead_link_to: std::fs::read_link(&abs).ok().map(|target| {
+                    let home = crate::catalog::home_dir().map(|h| crate::catalog::real_path(&h));
+                    crate::probe::symlink::portable_target(&target, root, home.as_deref())
+                }),
+            };
+            return Ok(Some(entry(dead, DecidedBy::Chive)));
         }
         Ok(Some(entry(
             Decision::NeedsBackup {
@@ -172,22 +336,37 @@ impl<'a> Scanner<'a> {
             DecidedBy::Chive,
         )))
     }
+}
 
-    fn include(&self, entry: &DirEntry) -> bool {
-        if !entry.file_type().is_dir() {
-            return true;
+impl Scanner<'_> {
+    /// The recipe for a dangling link that points at a file the catalog can
+    /// rebuild. Such a link cannot be proved dead: its target was lost, and
+    /// losing things is what the archive is for.
+    fn link_to_something_owed(&self, root: &Path, link: &Path) -> Option<crate::model::RecipeCall> {
+        let target = std::fs::read_link(link).ok()?;
+        let pointed_at = match target.is_absolute() {
+            true => target.clone(),
+            false => link.parent()?.join(&target),
+        };
+        let pointed_at = crate::catalog::normalize_lexical(&pointed_at);
+        let rel = catalog_path(
+            root,
+            pointed_at.strip_prefix(root).ok().map(|_| &pointed_at)?,
+        )
+        .ok()?;
+        if !self.owed.contains(&rel) {
+            return None;
         }
-        if self.skip_dirs.iter().any(|d| entry.path().starts_with(d)) {
-            return false;
-        }
-        let name = entry.file_name().to_string_lossy();
-        !(self.config.is_ignored(&name) || self.extra_ignore.iter().any(|i| *i == name))
+        let recipe = self.ladder.recipe_for_links()?;
+        let home = crate::catalog::home_dir().map(|h| crate::catalog::real_path(&h));
+        let spelled = crate::probe::symlink::portable_target(&target, root, home.as_deref());
+        Some(crate::model::RecipeCall::new(recipe, [("target", spelled)]))
     }
 }
 
-fn see(abs: &Path) -> Seen {
-    match std::fs::symlink_metadata(abs) {
-        Ok(meta) => Seen {
+fn see(meta: Option<&std::fs::Metadata>) -> Seen {
+    match meta {
+        Some(meta) => Seen {
             present: true,
             size: meta.len() as i64,
             modified: meta.modified().ok().map(|t| {
@@ -195,16 +374,38 @@ fn see(abs: &Path) -> Seen {
                 dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
             }),
         },
-        Err(_) => Seen::default(),
+        None => Seen::default(),
     }
 }
 
-/// A file's catalog path: relative to `root`, `/`-separated on every platform.
-fn relative(root: &Path, path: &Path) -> String {
+/// A path as a person reads it: relative to the root, whatever it holds.
+fn shown(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
-        .replace('\\', "/")
+        .into_owned()
+}
+
+/// A file's catalog path — relative to `root`, `/`-separated — or why it
+/// cannot have one.
+fn catalog_path(root: &Path, path: &Path) -> std::result::Result<String, String> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let Some(text) = rel.to_str() else {
+        return Err("its name is not valid UTF-8, and a catalog is text".into());
+    };
+    // Only where a backslash is the separator. On Unix it is a character in a
+    // name, and rewriting it would record a path that is some other file's.
+    let text = if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_string()
+    };
+    match escape_reason(&text) {
+        Some(why) => Err(format!(
+            "its name cannot be written as a catalog path: {why}"
+        )),
+        None => Ok(text),
+    }
 }
 
 #[cfg(test)]
@@ -274,8 +475,18 @@ mod scan_tests {
                 &[],
                 &[],
             )
-            .scan(&self.root, marks)
+            .scan(&self.root, &whole_tree(marks))
             .unwrap()
+            .files
+        }
+    }
+
+    fn whole_tree(marks: &MarkLog) -> Request<'_> {
+        Request {
+            marks,
+            previous: &[],
+            forget_missing: false,
+            under: None,
         }
     }
 
@@ -436,8 +647,8 @@ args = { src = "zshrc" }
         fx.declare(FROM_DOTFILES);
         fx.rule(r#"if path.ends_with(".apk") { "not-needed" } else { () }"#);
         fx.rule(r#"if path == "conf/zshrc" { "needs-backup" } else { () }"#);
-        fx.rule(r#"if path == "claimed" { "backed-up" } else { () }"#);
-        for f in ["app.apk", "conf/zshrc", "claimed", "plain"] {
+        fx.rule(r#"if path == "junk.iso" { "removable" } else { () }"#);
+        for f in ["app.apk", "conf/zshrc", "junk.iso", "plain"] {
             fx.put(f, "x");
         }
         let entries = fx.scan(&MarkLog::default());
@@ -447,13 +658,13 @@ args = { src = "zshrc" }
         let zshrc = find(&entries, "conf/zshrc");
         assert_eq!(zshrc.state(), State::NeedsBackup);
         assert_eq!(zshrc.decided_by, DecidedBy::Rule);
-        let claimed = find(&entries, "claimed");
-        assert_eq!(
-            claimed.state(),
-            State::NeedsBackup,
-            "a rule cannot say how, so its claim is a hole"
+        assert!(
+            !apk.decision.is_removable(),
+            "not needed is not the same as deletable"
         );
-        assert_eq!(claimed.decided_by, DecidedBy::Rule);
+        let junk = find(&entries, "junk.iso");
+        assert_eq!(junk.state(), State::NotNeeded);
+        assert!(junk.decision.is_removable());
         assert_eq!(find(&entries, "plain").decided_by, DecidedBy::Chive);
     }
 
@@ -514,9 +725,13 @@ install = ["pm-install", "{package}"]
             Some(match argv[0].as_str() {
                 "pm-owner" if argv[1].ends_with("usr/bin/jq") => Output::ok("jq\n"),
                 "pm-owner" if argv[1].ends_with("etc/jq.conf") => Output::ok("jq\n"),
-                "git" if argv.iter().any(|a| a == "ls-files") => {
+                "git" if argv.iter().any(|a| a == "--others" || a == "diff") => Output::ok(""),
+                "git" if argv.iter().any(|a| a == "ls-files" || a == "ls-tree") => {
                     Output::ok("usr/bin/jq\0etc/jq.conf\0usr/tracked")
                 }
+                "git" if argv.iter().any(|a| a == "get-url") => Output::ok("https://x/r.git\n"),
+                "git" if argv.iter().any(|a| a == "remote") => Output::ok("origin\n"),
+                "git" if argv.iter().any(|a| a == "rev-parse") => Output::ok("origin/main\n"),
                 _ => Output::failed(1, ""),
             })
         });
@@ -581,8 +796,9 @@ install = ["pm-install", "{package}"]
             &[],
             &skip,
         )
-        .scan(&fx.root, &MarkLog::default())
-        .unwrap();
+        .scan(&fx.root, &whole_tree(&MarkLog::default()))
+        .unwrap()
+        .files;
         let paths: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["work/store/notes.md"]);
     }

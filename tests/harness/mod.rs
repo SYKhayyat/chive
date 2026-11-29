@@ -44,6 +44,7 @@ pub const GIT_ENV: &[(&str, &str)] = &[
 ///   <root>/tools       pass-throughs to real programs
 ///   <root>/owners      which fake package owns which file
 ///   <root>/crates      which fake crate installs which binary
+///   <root>/changed     which package files were edited after install
 ///   <root>/calls.log   every fake-tool invocation
 pub struct Env {
     _scratch: tempfile::TempDir,
@@ -54,6 +55,7 @@ pub struct Env {
     tools: PathBuf,
     owners: PathBuf,
     crates: PathBuf,
+    changed: PathBuf,
     calls: PathBuf,
 }
 
@@ -75,6 +77,7 @@ impl Env {
             tools: root.join("tools"),
             owners: root.join("owners"),
             crates: root.join("crates"),
+            changed: root.join("changed"),
             calls: root.join("calls.log"),
             root,
         };
@@ -128,13 +131,14 @@ impl Env {
 
     pub fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_chive"));
-        c.current_dir(&self.root).stdin(Stdio::null()).env_clear();
+        c.current_dir(&self.home).stdin(Stdio::null()).env_clear();
         let path = format!("{}:{}", self.bin.display(), self.tools.display());
         c.env("PATH", path)
             .env("HOME", &self.home)
             .env("CHIVE_CONFIG_DIR", &self.store)
             .env("CHIVE_FAKE_OWNERS", &self.owners)
             .env("CHIVE_FAKE_CRATES", &self.crates)
+            .env("CHIVE_FAKE_CHANGED", &self.changed)
             .env("CHIVE_FAKE_LOG", &self.calls);
         for (k, v) in GIT_ENV {
             c.env(k, v);
@@ -254,6 +258,18 @@ impl Env {
             .unwrap_or_default()
     }
 
+    /// Append a mark to the catalog by hand, as an owner editing the file
+    /// would, then scan so it takes effect. `rest` is the lines after `path`.
+    pub fn hand_mark(&self, path: &str, rest: &str) {
+        let seq = 1000 + self.catalog_text().matches("[[marks]]").count();
+        let text = format!(
+            "{}\n[[marks]]\nseq = {seq}\npath = {path:?}\n{rest}\n",
+            self.catalog_text()
+        );
+        std::fs::write(self.catalog_file(), text).unwrap();
+        self.scan();
+    }
+
     // ---- building the machine ---------------------------------------------
 
     pub fn put(&self, rel: &str, body: &str) -> PathBuf {
@@ -306,24 +322,36 @@ impl Env {
         let repo = self.home.join(rel);
         let name = if rel.is_empty() { "home" } else { rel };
         let bare = network.join(format!("{}.git", name.replace('/', "-")));
-        git(
-            network,
-            &[
-                "clone",
-                "-q",
-                "--bare",
-                repo.to_str().unwrap(),
-                bare.to_str().unwrap(),
-            ],
-        );
+        git(network, &["init", "-q", "--bare", bare.to_str().unwrap()]);
         let url = format!("file://{}", bare.display());
         git(&repo, &["remote", "add", "origin", &url]);
+        self.push(rel);
         url
+    }
+
+    /// Push the branch `home/<rel>` is on, and make the remote its upstream.
+    pub fn push(&self, rel: &str) {
+        git(
+            &self.home.join(rel),
+            &["push", "-q", "-u", "origin", "HEAD"],
+        );
+    }
+
+    /// Commit everything in `home/<rel>` as it is now, without pushing.
+    pub fn commit(&self, rel: &str) {
+        let repo = self.home.join(rel);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "more"]);
     }
 
     /// Say that fake package `pkg` owns `home/<rel>`, without creating it.
     pub fn owns(&self, pkg: &str, rel: &str) {
         append(&self.owners, &format!("{pkg} {rel}\n"));
+    }
+
+    /// Say that `home/<rel>` no longer matches what fake package `pkg` ships.
+    pub fn edited_since_install(&self, pkg: &str, rel: &str) {
+        append(&self.changed, &format!("{pkg} {rel}\n"));
     }
 
     /// Say that fake crate `krate` installs `~/.cargo/bin/<bin>`.

@@ -28,6 +28,12 @@ impl Output {
         }
     }
 
+    /// The same result, having printed `stdout` as well.
+    pub fn with_stdout(mut self, stdout: &str) -> Output {
+        self.stdout = stdout.to_string();
+        self
+    }
+
     pub fn failed(code: i32, stderr: &str) -> Output {
         Output {
             stdout: String::new(),
@@ -42,6 +48,13 @@ pub trait Runner {
     /// non-zero exit is an `Output`, not an `Err`; `Err` means it never started.
     fn run(&self, argv: &[String]) -> Result<Output>;
 
+    /// Run a command a person may need to watch or answer: it reads this
+    /// process's own input, and what it prints is shown as it is printed. The
+    /// output is returned as well, to say why a failure failed.
+    fn run_live(&self, argv: &[String]) -> Result<Output> {
+        self.run(argv)
+    }
+
     /// Whether `program` is on `PATH`.
     fn has_program(&self, program: &str) -> bool;
 }
@@ -50,6 +63,22 @@ pub trait Runner {
 pub fn run_words(runner: &dyn Runner, argv: &[&str]) -> Result<Output> {
     let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     runner.run(&owned)
+}
+
+/// Copy everything `from` produces to `to` as it arrives, and keep it.
+fn pass_on(mut from: impl std::io::Read, mut to: impl std::io::Write) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while let Ok(n) = from.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        // A closed terminal must not stop the command being drained.
+        let _ = to.write_all(&chunk[..n]);
+        let _ = to.flush();
+        kept.extend_from_slice(&chunk[..n]);
+    }
+    kept
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +101,41 @@ impl Runner for Real {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             code: out.status.code(),
+        })
+    }
+
+    fn run_live(&self, argv: &[String]) -> Result<Output> {
+        let Some((program, args)) = argv.split_first() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an empty command cannot be run",
+            )
+            .into());
+        };
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // A package manager asks its question without ending the line, so
+        // bytes are passed on as they arrive rather than a line at a time.
+        let out = child
+            .stdout
+            .take()
+            .map(|pipe| std::thread::spawn(move || pass_on(pipe, std::io::stdout())));
+        let err = child
+            .stderr
+            .take()
+            .map(|pipe| std::thread::spawn(move || pass_on(pipe, std::io::stderr())));
+        let status = child.wait()?;
+        let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
+            handle.and_then(|h| h.join().ok()).unwrap_or_default()
+        };
+        Ok(Output {
+            stdout: String::from_utf8_lossy(&collect(out)).into_owned(),
+            stderr: String::from_utf8_lossy(&collect(err)).into_owned(),
+            code: status.code(),
         })
     }
 

@@ -37,8 +37,9 @@ pub const CONFIG_TEMPLATE: &str = r#"# chive settings. Every key is optional —
 # [policy.restore]
 # What `restore` does when the file it is about to rebuild is already there.
 #   refuse    — leave it alone. The default.
-#   backup    — copy the existing file to <dest>.chive-backup first, then replace.
-#   overwrite — replace without asking. The escape hatch.
+#   backup    — move the existing file to <dest>.chive-backup, then rebuild.
+#   overwrite — replace it, keeping no copy. The escape hatch.
+# Either way, what was there is put back if the recipe fails.
 # overwrite = "refuse"
 #
 # [policy.catalog]
@@ -50,19 +51,24 @@ pub const CONFIG_TEMPLATE: &str = r#"# chive settings. Every key is optional —
 # root_scope = "warn"
 
 # ---------------------------------------------------------------------------
-# [[rules]] — your own policy, in Rhai. A rule returns a state ("backed-up" /
-# "needs-backup" / "not-needed") or () for no opinion; the first rule with an
-# opinion wins. A rule cannot say *how* to back a file up, so "backed-up" from
-# a rule is recorded as a hole of yours until a recipe is marked or declared.
+# [[rules]] — your own policy, in Rhai. A rule returns one of
+#   "needs-backup"  a hole, whatever chive thinks it knows
+#   "not-needed"    don't bother backing it up; it stays where it is
+#   "removable"     not needed, and `chive clean` may delete it
+#   ()              no opinion
+# and the first rule with an opinion wins. A rule cannot call a file backed
+# up: it has no way of saying how.
 #
 # Available facts: path, size, extension, is_symlink, link_resolves,
-# package_name (the package that owns the file, or "").
+# package_name (the package that owns the file, or ""), git_ignored (a
+# repository's ignore rules match it), git_untracked (it is in a repository
+# that has not been told about it: new work).
 # The engine is sandboxed — no filesystem, no processes.
 #
 # [[rules]]
-# name = "installer packages are not needed"
+# name = "what git ignores is derived"
 # script = '''
-#   if path.ends_with(".apk") { "not-needed" } else { () }
+#   if git_ignored && !path.ends_with(".env") { "not-needed" } else { () }
 # '''
 "#;
 

@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use crate::catalog::{Catalog, home_dir, real_path, toml};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::library::source::Declaration;
 use crate::library::{self, Library, Machine, Os};
 use crate::probe::Ladder;
 use crate::runner::{Real, Runner};
-use crate::scan::Scanner;
+use crate::scan::{Request, Scanner};
 use crate::store::Store;
 
 pub struct App {
@@ -46,14 +47,27 @@ impl App {
     }
 
     /// Every declaration in force, in the order it is applied.
+    /// Every declaration in force, in the order they apply. A relative path
+    /// is anchored where it was written — the settings file's directory for
+    /// one named there, the current directory for one named on the command
+    /// line — so it names the same file whichever directory chive runs in.
     pub fn declarations(&self, config: &Config) -> Vec<String> {
-        config
+        let anchored = |named: &String, base: Option<PathBuf>| match Declaration::parse(named) {
+            Declaration::Path(p) if p.is_relative() => base
+                .map(|b| b.join(&p).to_string_lossy().into_owned())
+                .unwrap_or_else(|| named.clone()),
+            _ => named.clone(),
+        };
+        let from_settings = config
             .library
             .declarations
             .iter()
-            .chain(&self.declare)
-            .cloned()
-            .collect()
+            .map(|d| anchored(d, Some(self.store.dir.clone())));
+        let from_command_line = self
+            .declare
+            .iter()
+            .map(|d| anchored(d, std::env::current_dir().ok()));
+        from_settings.chain(from_command_line).collect()
     }
 
     pub fn library(&self, config: &Config) -> Result<Library> {
@@ -73,6 +87,7 @@ impl App {
         Machine {
             os: Os::current(),
             home: home_dir(),
+            is_root: is_root(),
             has_program,
         }
     }
@@ -93,7 +108,7 @@ impl App {
 
     /// Scan `root` and return the catalog (not yet saved), with the owner's
     /// marks from the existing catalog read and re-applied.
-    pub fn scan(&self, root: &Path, extra_ignore: &[String]) -> Result<Catalog> {
+    pub fn scan(&self, root: &Path, options: &ScanOptions) -> Result<ScanOutcome> {
         let root = canonical_scan_root(root)?;
         let existing = match self.load_catalog() {
             Ok(c) => Some(c),
@@ -109,78 +124,171 @@ impl App {
             }
         };
         if let Some(c) = &existing {
-            let recorded = Path::new(&c.root);
-            if recorded != root.as_path()
-                && std::fs::canonicalize(recorded).unwrap_or_else(|_| recorded.to_path_buf())
-                    != root.as_path()
-            {
-                return Err(Error::Refused(format!(
-                    "this catalog describes {}; scanning {} would replace it and \
-                     every recipe it holds. Use a separate store (`--config-dir \
-                     <dir>`) for a second tree",
-                    c.root,
-                    root.display()
-                )));
-            }
+            self.same_tree_or_adopted(c, &root, options.adopt)?;
         }
         let marks = existing
             .as_ref()
             .map(|c| c.marks().clone())
             .unwrap_or_default();
+        let previous = existing.as_ref().map(Catalog::files).unwrap_or_default();
 
         let config = self.config()?;
         let library = self.library(&config)?;
-        let home = resolved_home();
-        let ladder = Ladder::new(
+        let scanned = self.scanner(
             &library,
-            self.runner(),
+            &config,
             &root,
-            home.as_deref(),
-            Os::current(),
+            options.extra_ignore,
+            previous,
+            |scanner| {
+                scanner.scan(
+                    &root,
+                    &Request {
+                        marks: &marks,
+                        previous,
+                        forget_missing: options.forget_missing,
+                        under: None,
+                    },
+                )
+            },
         )?;
+        let catalog = Catalog::new(
+            root.to_string_lossy().into_owned(),
+            chrono::Utc::now().to_rfc3339(),
+            hostname(),
+            scanned.files,
+            marks,
+        )?
+        .with_skipped(scanned.skipped);
+        Ok(ScanOutcome {
+            catalog,
+            ignored: scanned.ignored,
+            missing: scanned.missing,
+        })
+    }
+
+    /// A catalog is for one tree. Scanning another over it would replace
+    /// every recipe it holds — unless the tree it describes is not on this
+    /// machine at all and the owner says this is where it lives now.
+    fn same_tree_or_adopted(&self, existing: &Catalog, root: &Path, adopt: bool) -> Result<()> {
+        let recorded = Path::new(&existing.root);
+        let resolved = std::fs::canonicalize(recorded);
+        if recorded == root || resolved.as_deref().is_ok_and(|r| r == root) {
+            return Ok(());
+        }
+        let here = recorded.exists();
+        match (here, adopt) {
+            (true, _) => Err(Error::Refused(format!(
+                "this catalog describes {}; scanning {} would replace it and \
+                 every recipe it holds. Use a separate store (`--config-dir \
+                 <dir>`) for a second tree",
+                existing.root,
+                root.display()
+            ))),
+            (false, false) => Err(Error::Refused(format!(
+                "this catalog describes {} (scanned on {}), which is not on this machine. \
+                 If {} is where that tree lives now, scan it with `--adopt`: the marks and \
+                 the recipes for files not restored yet are kept. Otherwise use a separate \
+                 store (`--config-dir <dir>`)",
+                existing.root,
+                existing.host,
+                root.display()
+            ))),
+            (false, true) => Ok(()),
+        }
+    }
+
+    /// Build a scanner for `root` and hand it to `work`.
+    fn scanner<T>(
+        &self,
+        library: &Library,
+        config: &Config,
+        root: &Path,
+        extra_ignore: &[String],
+        previous: &[crate::model::FileEntry],
+        work: impl FnOnce(&Scanner) -> Result<T>,
+    ) -> Result<T> {
+        let home = resolved_home();
+        let ladder = Ladder::new(library, self.runner(), root, home.as_deref(), Os::current())?;
         // The store usually sits inside the home being scanned; cataloging it
         // would make the archive describe itself.
         let skip_dirs =
             [std::fs::canonicalize(&self.store.dir).unwrap_or_else(|_| self.store.dir.clone())];
         let scanner = Scanner::new(
-            &library,
+            library,
             ladder,
-            &config,
+            config,
             config.compile_rules()?,
             extra_ignore,
             &skip_dirs,
-        );
-        let files = scanner.scan(&root, &marks)?;
-        Catalog::new(
-            root.to_string_lossy().into_owned(),
-            chrono::Utc::now().to_rfc3339(),
-            hostname(),
-            files,
-            marks,
         )
+        .knowing(previous);
+        work(&scanner)
     }
 
     /// Re-decide one path against the marks and the evidence as they are now,
     /// and return the catalog with that entry replaced (or dropped, when the
-    /// path is not here and nobody speaks for it).
+    /// path is not here and nobody speaks for it). A directory is re-decided
+    /// file by file: what the owner says about a folder is said about
+    /// everything in it.
     pub fn rederive(&self, catalog: &Catalog, library: &Library, rel: &str) -> Result<Catalog> {
         let root = PathBuf::from(&catalog.root);
         let config = self.config()?;
-        let home = resolved_home();
-        let ladder = Ladder::new(
-            library,
-            self.runner(),
-            &root,
-            home.as_deref(),
-            Os::current(),
-        )?;
-        let scanner = Scanner::new(library, ladder, &config, config.compile_rules()?, &[], &[]);
-        let mut next = catalog.clone();
-        match scanner.entry_for(&root, rel, catalog.marks().latest(rel))? {
-            Some(entry) => next.upsert(entry)?,
-            None => next.remove(rel),
-        }
-        Ok(next)
+        let is_dir = std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_dir());
+        self.scanner(library, &config, &root, &[], catalog.files(), |scanner| {
+            let governing = catalog.marks().governing();
+            let mut next = catalog.clone();
+            match scanner.entry_for(&root, rel, governing.of(rel))? {
+                Some(entry) => next.upsert(entry)?,
+                None => next.remove(rel),
+            }
+            if !is_dir {
+                return Ok(next);
+            }
+            let below = scanner.scan(
+                &root,
+                &Request {
+                    marks: catalog.marks(),
+                    previous: catalog.files(),
+                    forget_missing: false,
+                    under: Some(rel),
+                },
+            )?;
+            next.with_subtree(rel, below.files)
+        })
+    }
+}
+
+/// How a scan is asked for.
+#[derive(Debug, Default)]
+pub struct ScanOptions<'o> {
+    /// Directory names to skip, beyond the config's.
+    pub extra_ignore: &'o [String],
+    /// Drop backed-up files that are gone instead of carrying them forward.
+    pub forget_missing: bool,
+    /// Take over a catalog written for a tree that is not on this machine.
+    pub adopt: bool,
+}
+
+/// A scan's catalog, and what it has to say that the catalog does not hold.
+pub struct ScanOutcome {
+    pub catalog: Catalog,
+    /// Directories not entered because of their name: the name, then where.
+    pub ignored: std::collections::BTreeMap<String, Vec<String>>,
+    /// Backed-up paths that were here at the last scan and are not now.
+    pub missing: Vec<String>,
+}
+
+/// Whether this process may change the system without `sudo`.
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` takes no arguments, cannot fail and touches no memory.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
 
@@ -197,13 +305,20 @@ fn resolved_home() -> Option<PathBuf> {
 /// must refuse: it would otherwise scan as an empty catalog and replace a real
 /// one.
 fn canonical_scan_root(root: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(root).map_err(|e| {
+    let resolved = std::fs::canonicalize(root).map_err(|e| {
         Error::Refused(format!(
             "cannot scan {}: {e}; an unresolvable root would scan as an empty \
              catalog and overwrite the existing one, and that catalog is the archive",
             root.display()
         ))
-    })
+    })?;
+    if !resolved.is_dir() {
+        return Err(Error::Refused(format!(
+            "cannot scan {}: it is not a directory. Scan the directory it is in",
+            root.display()
+        )));
+    }
+    Ok(resolved)
 }
 
 /// The machine's name, asked of the kernel: `$HOSTNAME` is exported by
@@ -262,11 +377,15 @@ mod app_tests {
         }
     }
 
+    fn scan(app: &App, root: &Path) -> Result<Catalog> {
+        app.scan(root, &ScanOptions::default()).map(|o| o.catalog)
+    }
+
     #[test]
     fn save_then_load_round_trips() {
         let fx = fixture();
         std::fs::write(fx.home.join("notes.md"), "x").unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = scan(&fx.app, &fx.home).unwrap();
         fx.app.save_catalog(&c).unwrap();
         assert_eq!(fx.app.load_catalog().unwrap(), c);
     }
@@ -281,7 +400,7 @@ mod app_tests {
     fn a_scan_records_the_resolved_root_and_what_it_found() {
         let fx = fixture();
         std::fs::write(fx.home.join("notes.md"), "x").unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = scan(&fx.app, &fx.home).unwrap();
         assert_eq!(
             c.root,
             fx.home.canonicalize().unwrap().to_string_lossy(),
@@ -296,12 +415,12 @@ mod app_tests {
     fn a_scan_re_applies_the_marks_it_read() {
         let fx = fixture();
         std::fs::write(fx.home.join("junk.nef"), "x").unwrap();
-        let mut first = fx.app.scan(&fx.home, &[]).unwrap();
+        let mut first = scan(&fx.app, &fx.home).unwrap();
         first
             .record(Mark::plain("junk.nef", MarkKind::NotNeeded))
             .unwrap();
         fx.app.save_catalog(&first).unwrap();
-        let second = fx.app.scan(&fx.home, &[]).unwrap();
+        let second = scan(&fx.app, &fx.home).unwrap();
         let e = second.by_path("junk.nef").unwrap();
         assert_eq!(e.state(), State::NotNeeded);
         assert_eq!(e.decided_by, DecidedBy::Owner);
@@ -315,7 +434,7 @@ mod app_tests {
         fx.app.store.ensure().unwrap();
         let file = fx.app.store.default_catalog_file();
         std::fs::write(&file, "this is not a catalog").unwrap();
-        let err = fx.app.scan(&fx.home, &[]).unwrap_err();
+        let err = scan(&fx.app, &fx.home).unwrap_err();
         assert!(matches!(err, Error::Refused(_)), "{err}");
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -327,17 +446,17 @@ mod app_tests {
     fn a_scan_of_a_different_tree_or_of_nothing_is_refused() {
         let fx = fixture();
         std::fs::create_dir_all(fx.home.join("sub")).unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = scan(&fx.app, &fx.home).unwrap();
         fx.app.save_catalog(&c).unwrap();
         assert!(matches!(
-            fx.app.scan(&fx.home.join("sub"), &[]),
+            scan(&fx.app, &fx.home.join("sub")),
             Err(Error::Refused(_))
         ));
         assert!(matches!(
-            fx.app.scan(&fx.home.join("absent"), &[]),
+            scan(&fx.app, &fx.home.join("absent")),
             Err(Error::Refused(_))
         ));
-        assert!(fx.app.scan(&fx.home.join("sub/.."), &[]).is_ok());
+        assert!(scan(&fx.app, &fx.home.join("sub/..")).is_ok());
     }
 
     #[test]
@@ -349,7 +468,7 @@ mod app_tests {
         std::fs::write(store.config_file(), "").unwrap();
         std::fs::write(home.join("mine"), "x").unwrap();
         let app = App::with_runner(store, Box::new(Mock::default()), Vec::new());
-        let c = app.scan(&home, &[]).unwrap();
+        let c = scan(&app, &home).unwrap();
         let paths: Vec<_> = c.files().iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["mine"]);
     }
@@ -358,7 +477,7 @@ mod app_tests {
     fn rederiving_a_path_agrees_with_a_rescan() {
         let fx = fixture();
         std::fs::write(fx.home.join("here"), "x").unwrap();
-        let scanned = fx.app.scan(&fx.home, &[]).unwrap();
+        let scanned = scan(&fx.app, &fx.home).unwrap();
         let library = Library::builtin().unwrap();
         let mut marks = MarkLog::default();
         for m in [
@@ -380,7 +499,7 @@ mod app_tests {
             marked = fx.app.rederive(&marked, &library, path).unwrap();
         }
         fx.app.save_catalog(&marked).unwrap();
-        let rescanned = fx.app.scan(&fx.home, &[]).unwrap();
+        let rescanned = scan(&fx.app, &fx.home).unwrap();
         assert_eq!(rescanned.files(), marked.files());
         assert!(marked.by_path("released").is_none());
         assert!(!marked.by_path("absent").unwrap().seen.present);

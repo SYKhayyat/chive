@@ -12,14 +12,20 @@ Every file is in exactly one.
 
 | State | Meaning | What happens to it |
 |-------|---------|--------------------|
-| `backed-up` | There is a recipe that rebuilds it | `restore` can put it back |
+| `backed-up` | There is a recipe that would bring this file back on a machine that has nothing | `restore` can put it back |
 | `needs-backup` | It needs backing up, and nothing knows how — a **hole** | Never cleaned. Listed by `chive holes` |
-| `not-needed` | You said don't bother | `clean` may remove it |
+| `not-needed` | You said don't bother backing it up | Left where it is. `clean` removes it only if you also said it is removable |
 
 A file chive cannot explain is a hole, and a hole is never cleanable. chive
-deleting something is always a consequence of something you said, never of chive
-failing to understand a file. The one exception is a symlink that points at
-nothing, which is provably dead.
+deleting something is always a consequence of you saying *delete* — not of
+chive failing to understand a file, and not of you saying a file does not need
+backing up. The one exception is a symlink that points at nothing, which is
+provably dead.
+
+"Backed up" is meant literally. A file git tracks is backed up only if it is in
+a branch you have pushed and has not changed since; a repository with no
+remote backs nothing up. A package's file you have edited is a hole where the
+package manager can tell. `chive holes` says which of those it is.
 
 ## Quick start
 
@@ -50,6 +56,10 @@ chive export --to catalog.toml
 
 # on the new machine
 chive restore --from catalog.toml
+
+# then make the catalog this machine's own, marks and all
+chive import --from catalog.toml
+chive scan ~/ --adopt
 ```
 
 `restore` works out a plan, shows it, and asks before running anything. The plan
@@ -60,7 +70,7 @@ restore, by name, with the reason:
 Restore plan: into /home/new, from the archive of desktop (/home/old, scanned 2026-11-28T12:00:00+00:00)
 
 Will run 3 command(s), and up to 2 more only for a file still missing by then, to restore 4 file(s):
-  1. git clone -- https://example.com/me/dotfiles.git /home/new/dotfiles
+  1. git clone --branch main -- https://example.com/me/dotfiles.git /home/new/dotfiles
        dotfiles/emacs/init.el
        dotfiles/zshrc
   2. git -C /home/new/dotfiles checkout HEAD -- emacs/init.el   (only if still missing)
@@ -83,6 +93,13 @@ The catalog's root is the old machine's. When that directory does not exist
 here, `restore` restores into your home; `--root <dir>` puts it somewhere else.
 `--dry-run` stops after the plan, `--yes` applies without asking, and naming
 paths (or `--exclude <path>`) narrows it.
+
+An archive is a file, and a file can say anything. Shell commands that come
+with one are shown in the plan and run only if you say so separately: a second
+question at the prompt, or `--run-commands`. `--yes` alone does not run them.
+
+If a file is in the way and your policy says to replace it, it is moved aside
+first, and put back if the recipe fails.
 
 ## Recipes
 
@@ -112,7 +129,7 @@ chive ships four recipes:
 | Recipe | Gets a file back by | A scan proposes it when |
 |--------|---------------------|-------------------------|
 | `install-package` | installing the package that owns it | a package manager says it owns the file |
-| `checkout-repo` | cloning the repository, or checking the file out | git tracks the file |
+| `checkout-repo` | cloning the branch, or checking the file out | a branch you pushed holds the file exactly as it is here |
 | `relink` | making the symlink again | the file is a live symlink |
 | `run-command` | running your own shell command | never — only your mark or declaration calls it |
 
@@ -127,7 +144,8 @@ up.
 ```bash
 # backed up, by a recipe from the library
 chive mark notes/todo.txt backed-up --recipe checkout-repo \
-    --arg repo=notes --arg file=todo.txt --arg url=https://example.com/me/notes.git
+    --arg repo=notes --arg file=todo.txt \
+    --arg url=https://example.com/me/notes.git --arg branch=main
 
 # backed up, by your own command ({dest} is the file's place on the machine that restores)
 chive mark Documents/thesis.pdf backed-up --command "cp /mnt/nas/thesis.pdf '{dest}'"
@@ -135,12 +153,20 @@ chive mark Documents/thesis.pdf backed-up --command "cp /mnt/nas/thesis.pdf '{de
 # a hole, whatever chive thinks it knows
 chive mark conf/secrets.env needs-backup
 
-# don't bother; clean may remove it
-chive mark Downloads/installer.dmg not-needed
+# don't bother backing it up; it stays where it is
+chive mark project/.venv not-needed
+
+# don't bother, and `chive clean` may delete it
+chive mark Downloads/installer.dmg not-needed --removable
 
 # take a mark back; chive works the file out again
 chive unmark Downloads/installer.dmg
 ```
+
+Name a file the way you would to any other command: an absolute path, or one
+relative to where you are. A folder speaks for everything in it — the deepest
+mark wins — so `project/.venv` above covers every file in the environment,
+including ones that turn up later.
 
 Marks are an ordered log in the catalog, so the last thing you said wins and a
 rescan never erases it. The catalog is hand-editable, so you can also just edit
@@ -182,7 +208,8 @@ both. To let chive's guess win for one file, `chive mark <path>
 guess-first`.
 
 A git declaration is cloned once into the store; `chive library fetch` refreshes
-it. A recipe is data, not code: its steps are argument lists run without a
+it. End the URL in `#<commit, tag or branch>` to hold it there: a declaration
+can define a recipe that runs anything, and a pin keeps it what you read. A recipe is data, not code: its steps are argument lists run without a
 shell. The one recipe that takes shell text, `run-command`, can only be called
 by a mark or a declaration — never by a catalog entry chive guessed — so read a
 declaration you did not write before you load it.
@@ -191,10 +218,11 @@ declaration you did not write before you load it.
 
 ```bash
 chive clean --dry-run    # what would be removed
-chive clean              # confirm, then remove the files that are not needed
+chive clean              # confirm, then remove them
 ```
 
-`clean` only ever touches `not-needed` files.
+`clean` only ever touches files you marked `not-needed --removable` (or that a
+rule of yours called removable), and symlinks that still point at nothing.
 
 ## Settings
 
@@ -231,16 +259,28 @@ Say what is not needed in your own words, in `config.toml`:
 
 ```toml
 [[rules]]
-name = "installer packages are not needed"
+name = "what git ignores is derived"
 script = '''
-  if path.ends_with(".apk") { "not-needed" } else { () }
+  if git_ignored && !path.ends_with(".env") { "not-needed" } else { () }
+'''
+
+[[rules]]
+name = "installer packages can go"
+script = '''
+  if path.ends_with(".apk") { "removable" } else { () }
 '''
 ```
 
+The first is the rule a developer's machine wants: nearly every hole on one is
+something a repository ignores, and this sets all of it aside without deleting
+any of it.
+
 Rules are [Rhai](https://rhai.rs) scripts — sandboxed, no filesystem or process
-access. A rule sees `path`, `size`, `extension`, `is_symlink`, `link_resolves`
-and `package_name`, and returns a state or `()` for no opinion. A rule decides
-before any declaration or guess.
+access. A rule sees `path`, `size`, `extension`, `is_symlink`, `link_resolves`,
+`package_name`, `git_ignored` and `git_untracked`. It returns `"needs-backup"`,
+`"not-needed"` (leave it where it is), `"removable"` (not needed, and `clean`
+may delete it), or `()` for no opinion. A rule decides before any declaration
+or guess, and cannot call a file backed up: it has no way of saying how.
 
 ## Categories
 
@@ -257,19 +297,19 @@ committed to a repo, or on storage that survives the machine it describes.
 
 | Command | What it does |
 |---------|-------------|
-| `chive scan <path>` | Walk a directory and record which state every file is in |
-| `chive status [--backed-up \| --needs-backup \| --not-needed]` | List files, their state, who decided it, and the recipe |
+| `chive scan <path>` | Walk a directory and record which state every file is in. `--adopt` takes over a catalog from another machine; `--forget-missing` drops backed-up files that are gone |
+| `chive status [--backed-up \| --needs-backup \| --not-needed \| --missing]` | List files, their state, who decided it, and the recipe |
 | `chive holes` | The holes, largest first, with why each recipe declined them |
 | `chive stats` | Counts per state, holes first |
-| `chive mark <path> <state>` | Say which state a file is in, and how to back it up |
+| `chive mark <path> <state>` | Say which state a file or folder is in, and how to back a file up |
 | `chive unmark <path>` | Take your mark back |
 | `chive restore [<path>...]` | Show the plan, ask, then rebuild what is missing |
-| `chive clean [--dry-run]` | Remove the files that are not needed |
+| `chive clean [--dry-run]` | Remove the files you called removable |
 | `chive library [show \| fetch]` | Show the recipe library in force, or refresh declarations |
 | `chive config init` | Write a commented `config.toml` with every setting at its default |
 | `chive config show` | Print the settings actually in effect |
 | `chive export [--to <file>]` | Write the catalog to a file |
-| `chive import [--from <file>]` | Make a catalog file this machine's catalog |
+| `chive import [--from <file>]` | Make a catalog file this machine's catalog (`--replace` if it already has one) |
 
 ## Building
 
@@ -279,7 +319,7 @@ cargo build --release
 
 ## Platform
 
-Linux / NixOS · macOS · Windows
+Linux / NixOS · macOS. Windows is intended and has never been run.
 
 ## License
 

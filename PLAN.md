@@ -47,6 +47,27 @@ names are gone from the program; D30 in `docs/spec/decisions.md` has the table.
 Every such fix was carried across, and the tests that pin it now live under the
 new names in `tests/`.
 
+## 11-29 — the audit of the rewrite, and what it changed (D32–D41)
+
+The 11-28 rewrite was audited against the brief, the spec, and what the
+software ought to do where nobody wrote it down. The owner's answer was "fix
+every finding thoroughly, at its root. make your own decisions." Each fix has a
+test that fails on the commit before it; the decisions are D32–D41 in
+`docs/spec/decisions.md`, ruled by delegation and the owner's to reverse.
+
+- [x] **"Backed up" over-claimed (D32).** 7 files called backed up through git, 3 came back. A file is now claimed only where a pushed branch holds it unchanged; no remote, no upstream, unpushed, edited, untracked and ignored each decline with a reason. A package file the owner edited is a hole where the manager can say (`changed`: `dpkg`, `rpm`).
+- [x] **`not-needed` meant "delete" (D33).** 168,664 of 237,673 files in a real work tree were holes, nearly all ignored by a repository. `removable` is now said separately; `clean` touches nothing else. A rule sees `git_ignored` / `git_untracked`.
+- [x] **A rule could call a file backed up, which made it a hole (D34).** Now an error naming the rule.
+- [x] **A mark on a folder did nothing (D35).** It speaks for everything in it; deepest wins. Settles the state half of #39 and the precedence half of #41. **Folder recipes are still #39's, and are refused.**
+- [x] **Paths were read against the scan root, not where the owner stood (D36).** A typo, or the wrong directory, marked the wrong file and reported success.
+- [x] **A scan dropped files in silence (D37).** Unreadable directories, backslash names, non-UTF-8 names, a root named `build`. Recorded in `[[skipped]]` and said; the backslash rule is now "no climbing under either reading of the separator". #15 (the default ignore list) is still open, but nothing it skips is silent any more.
+- [x] **A rescan forgot what had gone missing (D38).** Kept, `present = false`, re-asked of the evidence that survives the file. A link to a file the archive owes is not "provably dead".
+- [x] **`overwrite` / `backup` did not replace anything; installs could not be answered (D39).** What is in the way is moved and put back on failure; commands run with the terminal attached; manager rows say `root = true` instead of `sudo`, carry "assume yes", and may carry `repair`. **The Linux rows are unverified against the real tools** — no Docker where this was done; `docker/integration` wants a restore phase.
+- [x] **The owner-only guard believed the catalog (D40).** Shell text an archive brings needs its own yes; `import` shows it and asks.
+- [x] **`import` erased marks; a catalog could not follow its owner (D41).** `import --replace`, `scan --adopt`, a store lock, a named refusal for a pre-11-28 catalog, the declaration recorded on what it decides, `<url>#<rev>` pins.
+- [ ] **A home scan records no system packages.** One store is one tree. An inventory of installed packages is a new part of the model and the owner's to shape — recorded under "Still open after 11-29".
+- [ ] **Scale.** 104 MB and 2.8 s per `mark` at 237,673 files (release build). Measured, recorded in `why.md`, not acted on: the fix changes the one store (D9).
+
 ## Phase 0 — Framing (RULED 10-06)
 - [x] #40 chive is the home.nix you never wrote: an imperative NixOS, read back from the machine. The archive is the product; cleaning is a side benefit. — **RULED 10-06 as D18.** Lands first so #38/#39/#41/#42 cite it instead of re-deriving it. Evidence of misallocated attention: D10 ruled a `clean` confirmation prompt while the archive's own headline flow stayed broken (#35); D14 designed the status model around `clean`; `stats` leads with percentages instead of holes. Consequence now in the spec: `holes` is the primary read path, `stats` leads with the hole count.
 

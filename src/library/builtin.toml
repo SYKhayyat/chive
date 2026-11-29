@@ -27,6 +27,8 @@
 #   os     "linux" | "macos" | "windows"; absent means any.
 #   needs  programs that must be on PATH.
 #   when   argument values this variant requires.
+#   root   the steps must run as root; they go through `sudo` where chive is
+#          not root already.
 #   steps  commands, each an argv list — no shell.
 #          `unless_exists = "<path>"` leaves the step out of the plan when that
 #          path is already there. `if_still_missing = true` skips the step when
@@ -42,8 +44,17 @@
 #              A package found by one manager is installed by any manager of
 #              the same kind, preferring the one that found it.
 #   os         as above.
-#   install    argv; {package} is the package.
-#   needs      programs `install` requires; defaults to its first word.
+#   install    argv; {package} is the package. It runs after the owner has
+#              approved the plan, so it must not stop to ask: pass the
+#              manager's own "assume yes".
+#   repair     argv run after `install` if the file is still missing. A
+#              manager that finds the package already installed does nothing,
+#              which does not put a deleted file back; this is the command
+#              that does.
+#   root       `install` and `repair` change the system. Where chive is not
+#              running as root they are run through `sudo`.
+#   needs      programs `install` and `repair` require; defaults to the first
+#              word of each.
 #   One way of answering ownership, or none:
 #     probe + name_match   run argv ({abs} is the file); capture 1 of the regex,
 #                          matched against trimmed stdout, is the package.
@@ -55,6 +66,11 @@
 #                          of its files, placed by `inventory_path` ({file}).
 #   territory  the directories its files live under; a file anywhere else is
 #              never asked about. {home} is the home directory.
+#   changed + changed_match
+#              run argv once per package ({package}); capture 1 of the regex,
+#              against each line of stdout, is a file whose content is no
+#              longer what the package ships. Such a file is not backed up by
+#              installing the package: that would bring back a different file.
 
 [[recipe]]
 name = "install-package"
@@ -66,17 +82,16 @@ category = "program"
 
 [[recipe]]
 name = "checkout-repo"
-about = "a git repository tracks the file; cloning it, or checking the file out, puts it back"
+about = "a branch pushed to a remote holds the file as it is here; cloning it, or checking the file out, puts it back"
 guess = "git"
-args = ["repo", "file"]
-optional = ["url"]
+args = ["repo", "file", "url", "branch"]
 inside_root = ["repo"]
 relative = ["file"]
 
 [[recipe.variant]]
 needs = ["git"]
 steps = [
-    { run = ["git", "clone", "--", "{url}", "{repo}"], unless_exists = "{repo}/.git" },
+    { run = ["git", "clone", "--branch", "{branch}", "--", "{url}", "{repo}"], unless_exists = "{repo}/.git" },
     { run = ["git", "-C", "{repo}", "checkout", "HEAD", "--", "{file}"], if_still_missing = true },
 ]
 
@@ -113,7 +128,9 @@ os = ["windows"]
 needs = ["cmd"]
 steps = [{ run = ["cmd", "/C", "{command}"] }]
 
-# Debian / Ubuntu / derivatives.
+# Debian / Ubuntu / derivatives. `dpkg --verify` prints `rpm -V`-style lines:
+# nine flags (the third is `5` when the content differs), an optional
+# attribute letter, the path.
 [[manager]]
 name = "dpkg"
 kind = "system"
@@ -121,8 +138,10 @@ os = ["linux"]
 probe = ["dpkg", "-S", "{abs}"]
 name_match = '^([^: ]+)'
 territory = ["/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt", "/var/lib/dpkg"]
-install = ["sudo", "apt-get", "install", "--reinstall", "{package}"]
-needs = ["sudo", "apt-get"]
+install = ["apt-get", "install", "-y", "--reinstall", "{package}"]
+root = true
+changed = ["dpkg", "--verify", "{package}"]
+changed_match = '^(?:..5\S*|missing)\s+(?:[a-z]\s+)?(/.*)$'
 
 # Arch / EndeavourOS / Manjaro.
 [[manager]]
@@ -132,8 +151,8 @@ os = ["linux"]
 probe = ["pacman", "-Qo", "{abs}"]
 name_match = '(?m)^[^ ].* is owned by ([^ ]+)'
 territory = ["/usr", "/etc", "/var/lib/pacman", "/var/cache/pacman"]
-install = ["sudo", "pacman", "-S", "{package}"]
-needs = ["sudo", "pacman"]
+install = ["pacman", "-S", "--noconfirm", "{package}"]
+root = true
 
 # Fedora / RHEL / CentOS / openSUSE-with-rpm. --queryformat asks rpm for the
 # bare name, so no regex has to guess where a name ends and a version begins.
@@ -144,8 +163,11 @@ os = ["linux"]
 probe = ["rpm", "-qf", "--queryformat", "%{NAME}", "{abs}"]
 name_match = '^([A-Za-z0-9_+.-]+)$'
 territory = ["/usr", "/etc", "/var/lib/rpm"]
-install = ["sudo", "dnf", "reinstall", "{package}"]
-needs = ["sudo", "dnf"]
+install = ["dnf", "-y", "install", "{package}"]
+repair = ["dnf", "-y", "reinstall", "{package}"]
+root = true
+changed = ["rpm", "-V", "{package}"]
+changed_match = '^(?:..5\S*|missing)\s+(?:[a-z]\s+)?(/.*)$'
 
 # DNF-based machines without rpm on PATH.
 [[manager]]
@@ -155,8 +177,9 @@ os = ["linux"]
 probe = ["dnf", "repoquery", "--queryformat", "%{NAME}", "-f", "{abs}"]
 name_match = '^([A-Za-z0-9_+.-]+)$'
 territory = ["/usr", "/etc", "/var/lib/rpm", "/var/cache/dnf"]
-install = ["sudo", "dnf", "reinstall", "{package}"]
-needs = ["sudo", "dnf"]
+install = ["dnf", "-y", "install", "{package}"]
+repair = ["dnf", "-y", "reinstall", "{package}"]
+root = true
 
 # Alpine. `apk info -W <path>` is path-first: "<path> is owned by
 # <pkg>-<ver>-r<rev>".
@@ -167,8 +190,9 @@ os = ["linux"]
 probe = ["apk", "info", "-W", "{abs}"]
 name_match = 'is owned by (.+)-[^-]+-r[0-9]+$'
 territory = ["/usr", "/etc", "/lib", "/bin", "/sbin", "/var/lib/apk"]
-install = ["sudo", "apk", "add", "--upgrade", "{package}"]
-needs = ["sudo", "apk"]
+install = ["apk", "add", "{package}"]
+repair = ["apk", "fix", "{package}"]
+root = true
 
 # Void. `xbps-query -o <path>` answers "<pkg>-<ver>_<rev>: <path> (<type>)".
 [[manager]]
@@ -178,8 +202,9 @@ os = ["linux"]
 probe = ["xbps-query", "-o", "{abs}"]
 name_match = '^(.+)-[0-9][^-_]*_[0-9]+:'
 territory = ["/usr", "/etc", "/var/db/xbps"]
-install = ["sudo", "xbps-install", "-S", "{package}"]
-needs = ["sudo", "xbps-install"]
+install = ["xbps-install", "-Sy", "{package}"]
+repair = ["xbps-install", "-fy", "{package}"]
+root = true
 
 # Homebrew. A file under a Cellar belongs to the formula whose directory holds
 # it, under any of Homebrew's documented prefixes.
@@ -201,6 +226,7 @@ inventory_package = '^(\S+) v\S+:$'
 inventory_file = '^\s+(\S+)$'
 inventory_path = "{home}/.cargo/bin/{file}"
 install = ["cargo", "install", "{package}"]
+repair = ["cargo", "install", "--force", "{package}"]
 
 # Go installs into the home directory. `go version -m <file>` prints the main
 # package on a "path" line; a binary built from a local checkout has the module

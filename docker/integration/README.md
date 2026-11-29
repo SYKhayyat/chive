@@ -59,9 +59,13 @@ Current known limits:
   format `xbps-query -o` documents.
 - `dnf` is unreachable in the container layer: `rpm` is asked first and always
   answers on Fedora.
-- The layer checks what a scan *records*. It does not run a restore: the images
-  run as root without `sudo`, which every built-in system manager's `install`
-  needs, so a plan there refuses `install-package` by name.
-- Nothing ran this layer after the recipe-library rewrite — the machine that
-  made the change had no Docker. The script's fixture half was run on a host;
-  the package half has not met a real manager since.
+- The layer checks what a scan *records*. It does not run a restore. The
+  images run as root, where the built-in rows need no `sudo`, so a restore
+  phase is possible and is the obvious next thing to add: it is where
+  `apt-get install -y --reinstall`, `pacman -S --noconfirm`, `dnf -y install`
+  then `reinstall`, `apk add` then `fix`, and `xbps-install -Sy` then `-fy`
+  would each meet the real tool for the first time.
+- `dpkg --verify` and `rpm -V` (the `changed` rows) are not exercised either.
+- Nothing ran this layer after the recipe-library rewrite or the changes that
+  followed it — the machine that made them had no Docker. The script's fixture
+  half was run on a host; the package half has not met a real manager since.

@@ -21,6 +21,8 @@ probe = ["pm-owner", "{abs}"]
 name_match = '^owned by (\S+)$'
 territory = ["{home}/opt", "{home}/etc"]
 install = ["pm-install", "{package}"]
+changed = ["pm-verify", "{package}"]
+changed_match = '^changed (.+)$'
 
 [[manager]]
 name = "alt"
@@ -36,6 +38,22 @@ rel="${1#"$HOME"/}"
 pkg="$(awk -v want="$rel" '{ p = $1; sub(/^[^ ]+ /, ""); if ($0 == want) { print p; exit } }' "$CHIVE_FAKE_OWNERS" 2>/dev/null)"
 [ -n "$pkg" ] || exit 1
 echo "owned by $pkg"
+"#;
+
+/// `pm-verify <pkg>`: prints "changed <abs>" for each of the package's files
+/// the fixture says was edited after install, and exits 1 if there are any,
+/// the way `rpm -V` does.
+const PM_VERIFY: &str = r#"#!/bin/sh
+echo "pm-verify $*" >> "$CHIVE_FAKE_LOG"
+[ -f "$CHIVE_FAKE_CHANGED" ] || exit 0
+status=0
+while read -r pkg rel; do
+    if [ "$pkg" = "$1" ]; then
+        echo "changed $HOME/$rel"
+        status=1
+    fi
+done < "$CHIVE_FAKE_CHANGED"
+exit $status
 "#;
 
 /// `pm-install <pkg>` / `alt-install <pkg>`: writes every file the fixture
@@ -82,6 +100,7 @@ done < "$CHIVE_FAKE_CRATES"
 pub fn script(tool: &str) -> Option<String> {
     match tool {
         "pm-owner" => Some(PM_OWNER.to_string()),
+        "pm-verify" => Some(PM_VERIFY.to_string()),
         "pm-install" | "alt-install" => Some(INSTALL.replace("@NAME@", tool)),
         "cargo" => Some(CARGO.to_string()),
         _ => None,

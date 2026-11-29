@@ -4,8 +4,8 @@
 
 use crate::harness::Env;
 
-const APK_RULE: &str = "[[rules]]\nname = \"installer packages are not needed\"\n\
-                        script = 'if path.ends_with(\".apk\") { \"not-needed\" } else { () }'\n";
+const APK_RULE: &str = "[[rules]]\nname = \"installer packages can go\"\n\
+                        script = 'if path.ends_with(\".apk\") { \"removable\" } else { () }'\n";
 
 #[test]
 fn a_rule_marks_what_it_matches_and_clean_removes_exactly_that() {
@@ -95,7 +95,7 @@ fn a_rule_that_does_not_compile_stops_the_scan_and_leaves_the_catalog_alone() {
     let (out, code) = env.run(&["scan", env.home.to_str().unwrap()]);
     assert!(code != 0, "{out}");
     assert!(
-        out.contains("expected \"backed-up\", \"needs-backup\""),
+        out.contains("expected \"needs-backup\", \"not-needed\", \"removable\""),
         "{out}"
     );
     assert_eq!(env.catalog_text(), before);

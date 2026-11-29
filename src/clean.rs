@@ -21,7 +21,7 @@ pub struct CleanPlan {
 
 pub fn plan(catalog: &Catalog, root: &Path) -> CleanPlan {
     let mut plan = CleanPlan::default();
-    for e in catalog.files().iter().filter(|e| e.state().is_cleanable()) {
+    for e in catalog.files().iter().filter(|e| e.decision.is_removable()) {
         let Ok(abs) = resolve_under(root, &e.path) else {
             plan.outside.push(e.path.clone());
             continue;
@@ -62,6 +62,7 @@ mod clean_tests {
             path: path.into(),
             decision,
             decided_by,
+            declaration: None,
             category: None,
             seen: Seen {
                 present: true,
@@ -98,7 +99,7 @@ mod clean_tests {
                     DecidedBy::Chive,
                 ),
                 entry("hole", Decision::hole(), DecidedBy::Chive),
-                entry("junk", Decision::NotNeeded, DecidedBy::Owner),
+                entry("junk", Decision::removable(), DecidedBy::Owner),
             ],
         );
         let p = plan(&c, root);
@@ -124,7 +125,7 @@ mod clean_tests {
             root,
             ["still-dead", "repaired", "replaced", "vanished"]
                 .into_iter()
-                .map(|p| entry(p, Decision::NotNeeded, DecidedBy::Chive))
+                .map(|p| entry(p, Decision::removable(), DecidedBy::Chive))
                 .collect(),
         );
         let p = plan(&c, root);
@@ -149,7 +150,7 @@ mod clean_tests {
         std::os::unix::fs::symlink(root.join("target"), root.join("link")).unwrap();
         let c = catalog(
             root,
-            vec![entry("link", Decision::NotNeeded, DecidedBy::Owner)],
+            vec![entry("link", Decision::removable(), DecidedBy::Owner)],
         );
         let p = plan(&c, root);
         execute(&p);
@@ -174,7 +175,7 @@ mod clean_tests {
             &root,
             vec![entry(
                 "sub/victim.txt",
-                Decision::NotNeeded,
+                Decision::removable(),
                 DecidedBy::Owner,
             )],
         );

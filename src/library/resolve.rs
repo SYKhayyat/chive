@@ -15,6 +15,8 @@ use crate::model::{DecidedBy, RecipeCall};
 pub struct Machine<'a> {
     pub os: Os,
     pub home: Option<PathBuf>,
+    /// Whether commands run as root already, and so need no `sudo`.
+    pub is_root: bool,
     pub has_program: &'a dyn Fn(&str) -> bool,
 }
 
@@ -43,7 +45,12 @@ pub struct Resolved {
     /// Whether any step names `{dest}`. A recipe that writes the file itself
     /// needs the file's directory to exist; a package manager does not.
     pub writes_dest: bool,
+    /// One of its arguments is shell text, run as written.
+    pub shell_text: bool,
 }
+
+/// What a step that must run as root is run through, where chive is not root.
+const SUDO: &str = "sudo";
 
 /// Characters that end or reopen a quotation in a POSIX shell. A path holding
 /// one cannot be spliced into shell text without knowing how the text quotes.
@@ -77,6 +84,20 @@ impl Library {
                 recipe.name
             ));
         }
+        // "A declaration decided this" is a claim a catalog makes about
+        // itself. It is believed only where a declaration the owner loaded
+        // on this machine says the same thing.
+        let declared_here = self
+            .bindings()
+            .get(place.rel)
+            .is_some_and(|binding| binding.call == *call);
+        if recipe.owner_only && decided_by == DecidedBy::Declaration && !declared_here {
+            return Err(format!(
+                "`{}` is only ever the owner's to call. This entry says a declaration decided \
+                 it, and no declaration loaded on this machine backs up {} this way",
+                recipe.name, place.rel
+            ));
+        }
         if let Some(why) = call_mismatch(recipe, call) {
             return Err(why);
         }
@@ -106,10 +127,10 @@ impl Library {
 
         let mut missing: Vec<String> = Vec::new();
         for variant in &candidates {
-            let absent: Vec<&str> = variant
-                .needs
-                .iter()
-                .map(String::as_str)
+            let sudo = (variant.root && !machine.is_root).then_some(SUDO);
+            let absent: Vec<&str> = sudo
+                .into_iter()
+                .chain(variant.needs.iter().map(String::as_str))
                 .filter(|p| !(machine.has_program)(p))
                 .collect();
             if absent.is_empty() {
@@ -255,11 +276,11 @@ fn build(
                 continue;
             }
         }
+        let through_sudo = (variant.root && !machine.is_root).then(|| Ok(SUDO.to_string()));
         steps.push(Command {
-            argv: step
-                .run
-                .iter()
-                .map(|part| expand(part))
+            argv: through_sudo
+                .into_iter()
+                .chain(step.run.iter().map(|part| expand(part)))
                 .collect::<Result<Vec<_>, _>>()?,
             if_still_missing: step.if_still_missing,
         });
@@ -268,6 +289,7 @@ fn build(
         via: variant.label.clone(),
         steps,
         writes_dest,
+        shell_text: !recipe.shell_args.is_empty(),
     })
 }
 
@@ -279,6 +301,7 @@ mod resolve_tests {
         Machine {
             os,
             home: Some(PathBuf::from("/home/new")),
+            is_root: false,
             has_program: has,
         }
     }
@@ -319,12 +342,15 @@ mod resolve_tests {
         let debian = resolve_on(&lib, &call, Os::Linux, &["sudo", "apt-get"]).unwrap();
         assert_eq!(
             debian.argvs(),
-            [["sudo", "apt-get", "install", "--reinstall", "ripgrep"]]
+            [["sudo", "apt-get", "install", "-y", "--reinstall", "ripgrep"]]
         );
         assert_eq!(debian.via, "dpkg");
 
         let arch = resolve_on(&lib, &call, Os::Linux, &["sudo", "pacman"]).unwrap();
-        assert_eq!(arch.argvs(), [["sudo", "pacman", "-S", "ripgrep"]]);
+        assert_eq!(
+            arch.argvs(),
+            [["sudo", "pacman", "-S", "--noconfirm", "ripgrep"]]
+        );
 
         let mac = resolve_on(&lib, &call, Os::MacOs, &["brew", "sudo", "apt-get"]).unwrap();
         assert_eq!(mac.argvs(), [["brew", "reinstall", "ripgrep"]]);
@@ -332,6 +358,73 @@ mod resolve_tests {
             !mac.argvs().concat().iter().any(|w| w == "apt-get"),
             "a catalog made on Debian must never hand apt-get to a Mac"
         );
+    }
+
+    #[test]
+    fn a_system_package_goes_through_sudo_only_where_chive_is_not_root() {
+        let lib = Library::builtin().unwrap();
+        let call = package("ripgrep", "dpkg");
+        let root = Path::new("/home/new");
+        let dest = root.join("usr/bin/rg");
+        let place = Place {
+            rel: "usr/bin/rg",
+            root,
+            dest: &dest,
+        };
+        // A container: root, and no sudo installed at all.
+        let has = |p: &str| p == "apt-get";
+        let as_root = Machine {
+            is_root: true,
+            ..machine(Os::Linux, &has)
+        };
+        let got = lib
+            .resolve(&call, DecidedBy::Chive, &place, &as_root)
+            .unwrap();
+        assert_eq!(
+            got.argvs(),
+            [["apt-get", "install", "-y", "--reinstall", "ripgrep"]]
+        );
+        let why = lib
+            .resolve(&call, DecidedBy::Chive, &place, &machine(Os::Linux, &has))
+            .unwrap_err();
+        assert!(why.starts_with("needs sudo, or "), "{why}");
+    }
+
+    #[test]
+    fn a_manager_that_skips_what_is_installed_gets_a_second_command_for_a_missing_file() {
+        let lib = Library::builtin().unwrap();
+        let call = package("ripgrep", "rpm");
+        let got = resolve_on(&lib, &call, Os::Linux, &["sudo", "dnf"]).unwrap();
+        assert_eq!(
+            got.argvs(),
+            [
+                ["sudo", "dnf", "-y", "install", "ripgrep"],
+                ["sudo", "dnf", "-y", "reinstall", "ripgrep"],
+            ]
+        );
+        assert!(!got.steps[0].if_still_missing);
+        assert!(
+            got.steps[1].if_still_missing,
+            "the reinstall is only for a file the install did not put back"
+        );
+    }
+
+    #[test]
+    fn no_built_in_install_stops_to_ask_a_question() {
+        // The plan was approved before any of these run. Each manager's own
+        // "assume yes" is here; a row without one is a row that hangs.
+        let lib = Library::builtin().unwrap();
+        for (manager, flag) in [
+            ("dpkg", "-y"),
+            ("pacman", "--noconfirm"),
+            ("rpm", "-y"),
+            ("dnf", "-y"),
+            ("xbps", "-Sy"),
+        ] {
+            let row = lib.managers().iter().find(|m| m.name == manager).unwrap();
+            assert!(row.install.iter().any(|w| w == flag), "{manager}");
+            assert!(row.root, "{manager} changes the system");
+        }
     }
 
     #[test]
@@ -371,7 +464,13 @@ mod resolve_tests {
         let why = resolve_on(&lib, &call, Os::MacOs, &["brew"]).unwrap_err();
         assert_eq!(why, "needs cargo, which is not on this machine");
         let ok = resolve_on(&lib, &call, Os::MacOs, &["brew", "cargo"]).unwrap();
-        assert_eq!(ok.argvs(), [["cargo", "install", "ripgrep"]]);
+        assert_eq!(
+            ok.argvs(),
+            [
+                vec!["cargo", "install", "ripgrep"],
+                vec!["cargo", "install", "--force", "ripgrep"]
+            ]
+        );
     }
 
     #[test]
@@ -475,7 +574,12 @@ mod resolve_tests {
         let has = |p: &str| p == "git";
         let call = RecipeCall::new(
             "checkout-repo",
-            [("repo", "-notes"), ("file", "a"), ("url", "https://x/y")],
+            [
+                ("repo", "-notes"),
+                ("file", "a"),
+                ("url", "https://x/y"),
+                ("branch", "main"),
+            ],
         );
         let place = Place {
             rel: "-notes/a",
@@ -498,7 +602,12 @@ mod resolve_tests {
         for (repo, file) in [("../elsewhere", "a"), ("/etc", "a"), ("repo", "../../a")] {
             let call = RecipeCall::new(
                 "checkout-repo",
-                [("repo", repo), ("file", file), ("url", "https://x/y")],
+                [
+                    ("repo", repo),
+                    ("file", file),
+                    ("url", "https://x/y"),
+                    ("branch", "main"),
+                ],
             );
             let why = resolve_on(&lib, &call, Os::Linux, &["git"]).unwrap_err();
             assert!(why.contains("must"), "{repo} {file}: {why}");
@@ -518,24 +627,29 @@ mod resolve_tests {
             dest: &dest,
         };
         let m = machine(Os::Linux, &has);
-        let with_url = RecipeCall::new(
+        let call = RecipeCall::new(
             "checkout-repo",
             [
                 ("repo", "dotfiles"),
                 ("file", "zshrc"),
                 ("url", "https://example.com/d.git"),
+                ("branch", "trunk"),
             ],
         );
-        let without_url =
-            RecipeCall::new("checkout-repo", [("repo", "dotfiles"), ("file", "zshrc")]);
         let repo = root.join("dotfiles").to_string_lossy().into_owned();
 
-        let fresh = lib
-            .resolve(&with_url, DecidedBy::Chive, &place, &m)
-            .unwrap();
+        let fresh = lib.resolve(&call, DecidedBy::Chive, &place, &m).unwrap();
         assert_eq!(
             fresh.steps[0].argv,
-            ["git", "clone", "--", "https://example.com/d.git", &repo]
+            [
+                "git",
+                "clone",
+                "--branch",
+                "trunk",
+                "--",
+                "https://example.com/d.git",
+                &repo
+            ]
         );
         assert_eq!(fresh.steps.len(), 2);
         assert!(!fresh.steps[0].if_still_missing);
@@ -544,15 +658,8 @@ mod resolve_tests {
             "the clone brings the file, so the checkout is only a fallback"
         );
 
-        let why = lib
-            .resolve(&without_url, DecidedBy::Chive, &place, &m)
-            .unwrap_err();
-        assert!(why.contains("needs the argument `url`"), "{why}");
-
         std::fs::create_dir_all(root.join("dotfiles/.git")).unwrap();
-        let present = lib
-            .resolve(&without_url, DecidedBy::Chive, &place, &m)
-            .unwrap();
+        let present = lib.resolve(&call, DecidedBy::Chive, &place, &m).unwrap();
         assert_eq!(
             present.argvs(),
             [["git", "-C", &repo, "checkout", "HEAD", "--", "zshrc"]]

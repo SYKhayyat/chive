@@ -41,7 +41,7 @@ fn a_fresh_machine_is_made_to_match_the_archive() {
     let (_old, archive) = old_machine("restore_fresh_old");
     let fresh = Env::new("restore_fresh_new");
 
-    let out = fresh.restore_exits(0, &archive, &["--yes"]);
+    let out = fresh.restore_exits(0, &archive, &["--run-commands", "--yes"]);
 
     for i in 0..12 {
         assert_eq!(
@@ -85,9 +85,9 @@ fn the_plan_is_shown_and_nothing_happens_until_it_is_accepted() {
     let (_old, archive) = old_machine("restore_plan_old");
     let fresh = Env::new("restore_plan_new");
 
-    let plan = fresh.restore_exits(0, &archive, &["--dry-run"]);
+    let plan = fresh.restore_exits(0, &archive, &["--run-commands", "--dry-run"]);
     assert!(plan.contains("Restore plan: into "), "{plan}");
-    assert!(plan.contains("git clone -- file://"), "{plan}");
+    assert!(plan.contains("git clone --branch "), "{plan}");
     assert!(plan.contains("ln -s -- "), "{plan}");
     assert!(plan.contains("sh -c 'echo rebuilt > "), "{plan}");
     assert!(
@@ -96,12 +96,15 @@ fn the_plan_is_shown_and_nothing_happens_until_it_is_accepted() {
     );
 
     // No terminal to answer on: the question is asked and not answered.
-    let unanswered = fresh.restore_exits(0, &archive, &[]);
+    let unanswered = fresh.restore_exits(3, &archive, &[]);
     assert!(
         unanswered.contains("Apply this plan? [y/N]"),
         "{unanswered}"
     );
-    assert!(unanswered.contains("nothing was run"), "{unanswered}");
+    assert!(
+        unanswered.contains("nobody answered, so nothing was run"),
+        "{unanswered}"
+    );
     assert!(std::fs::read_dir(&fresh.home).unwrap().next().is_none());
 }
 
@@ -110,10 +113,10 @@ fn the_plan_is_shown_and_nothing_happens_until_it_is_accepted() {
 fn restoring_again_leaves_what_is_already_there_alone() {
     let (_old, archive) = old_machine("restore_twice_old");
     let fresh = Env::new("restore_twice_new");
-    fresh.restore_exits(0, &archive, &["--yes"]);
+    fresh.restore_exits(0, &archive, &["--run-commands", "--yes"]);
     fresh.put("notes/todo.txt", "edited since");
 
-    let again = fresh.restore_exits(0, &archive, &["--yes"]);
+    let again = fresh.restore_exits(0, &archive, &["--run-commands", "--yes"]);
     assert!(again.contains("Already here, left alone: 15"), "{again}");
     assert!(again.contains("Nothing to run."), "{again}");
     assert_eq!(fresh.read("notes/todo.txt"), "edited since");
@@ -139,11 +142,20 @@ fn named_paths_narrow_the_restore_and_a_named_hole_is_refused_by_name() {
     let (_old, archive) = old_machine("restore_named_old");
     let fresh = Env::new("restore_named_new");
 
-    fresh.restore_exits(0, &archive, &["--yes", "notes/todo.txt"]);
+    fresh.restore_exits(0, &archive, &["--run-commands", "--yes", "notes/todo.txt"]);
     assert!(fresh.has("notes/todo.txt"));
     assert!(!fresh.has("dotfiles"));
 
-    let out = fresh.restore_exits(3, &archive, &["--yes", "Pictures/raw.nef", "no/such/file"]);
+    let out = fresh.restore_exits(
+        3,
+        &archive,
+        &[
+            "--run-commands",
+            "--yes",
+            "Pictures/raw.nef",
+            "no/such/file",
+        ],
+    );
     assert!(out.contains("Pictures/raw.nef"), "{out}");
     assert!(
         out.contains("a hole: it needs backing up and nothing knows how yet"),
@@ -151,7 +163,11 @@ fn named_paths_narrow_the_restore_and_a_named_hole_is_refused_by_name() {
     );
     assert!(out.contains("not in this archive"), "{out}");
 
-    fresh.restore_exits(0, &archive, &["--yes", "--exclude", ".zshrc"]);
+    fresh.restore_exits(
+        0,
+        &archive,
+        &["--run-commands", "--yes", "--exclude", ".zshrc"],
+    );
     assert!(fresh.has("dotfiles/zshrc"));
     assert!(!fresh.has(".zshrc"));
 }
@@ -230,7 +246,13 @@ fn an_archive_from_another_machine_restores_into_this_home_by_default() {
     std::fs::remove_dir_all(&old.home).unwrap();
 
     let fresh = Env::new("restore_root_new");
-    fresh.ok(&["restore", "--from", archive.to_str().unwrap(), "--yes"]);
+    fresh.ok(&[
+        "restore",
+        "--from",
+        archive.to_str().unwrap(),
+        "--yes",
+        "--run-commands",
+    ]);
     assert_eq!(fresh.read("conf/app.toml").trim(), "here");
 
     let elsewhere = fresh.root.join("staging");
@@ -241,6 +263,7 @@ fn an_archive_from_another_machine_restores_into_this_home_by_default() {
         "--root",
         elsewhere.to_str().unwrap(),
         "--yes",
+        "--run-commands",
     ]);
     assert!(elsewhere.join("conf/app.toml").exists());
 }
@@ -265,7 +288,7 @@ fn overwrite_policy_decides_what_happens_to_a_file_in_the_way() {
     env.config("[policy.restore]\noverwrite = \"backup\"\n");
     let out = env.ok(&["restore", "--yes"]);
     assert!(
-        out.contains("Files in the way, copied aside first:"),
+        out.contains("In the way, moved aside first and kept:"),
         "{out}"
     );
     assert_eq!(env.read("a.txt").trim(), "new");
