@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{Catalog, Skipped};
+use crate::catalog::{Catalog, Package, Skipped};
 use crate::error::{Error, Result};
 use crate::mark::{Mark, MarkLog};
 use crate::model::{Category, DecidedBy, Decision, FileEntry, RecipeCall, Seen, State};
@@ -23,6 +23,8 @@ struct TomlCatalog {
     // key of the same name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<Package>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<TomlFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -204,7 +206,7 @@ pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
         files,
         MarkLog::new(doc.marks, doc.meta.next_seq),
     )
-    .map(|c| c.with_skipped(doc.skipped))
+    .map(|c| c.with_skipped(doc.skipped).with_packages(doc.packages))
 }
 
 /// The names only a catalog from before the three backup states uses, if
@@ -244,6 +246,7 @@ pub fn to_catalog_string(catalog: &Catalog) -> String {
             next_seq: catalog.marks().next_seq(),
         },
         skipped: catalog.skipped().to_vec(),
+        packages: catalog.packages().to_vec(),
         files: catalog.files().iter().map(TomlFile::from_entry).collect(),
         marks: catalog.marks().marks().to_vec(),
     };

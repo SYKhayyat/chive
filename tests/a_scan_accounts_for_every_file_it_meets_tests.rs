@@ -17,7 +17,7 @@ fn a_directory_that_cannot_be_read_is_named_not_skipped_in_silence() {
     let stats = env.ok(&["stats"]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(out.contains("Could not account for 1 path"), "{out}");
+    assert!(out.contains("Not accounted for (1)"), "{out}");
     assert!(out.contains("locked"), "{out}");
     assert!(holes.contains("locked"), "{holes}");
     assert!(stats.contains("not accounted for"), "{stats}");

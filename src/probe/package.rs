@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 
 use super::Answer;
+use crate::catalog::{Package, Skipped};
 use crate::error::{Error, Result};
 use crate::library::{Library, Manager, Os, os_matches};
 use crate::model::RecipeCall;
@@ -237,6 +238,73 @@ impl<'a> PackageProber<'a> {
         }
         owned
     }
+}
+
+/// What the managers on this machine said was installed, and which of them
+/// could not say.
+#[derive(Debug, Default)]
+pub struct Inventory {
+    pub packages: Vec<Package>,
+    /// A manager that is here and whose list could not be read. Its packages
+    /// are missing from the archive, which is not the same as there being
+    /// none.
+    pub unread: Vec<Skipped>,
+}
+
+/// The packages the owner installed on purpose, as each manager on this
+/// machine lists them. A manager that is not installed contributes nothing;
+/// one that is installed and cannot be read is named.
+pub fn inventory(library: &Library, runner: &dyn Runner, os: Os) -> Result<Inventory> {
+    let mut found = Inventory::default();
+    for m in library.managers() {
+        let (Some(argv), Some(pattern)) = (&m.list, &m.list_match) else {
+            continue;
+        };
+        if !os_matches(&m.os, os) || !argv.first().is_some_and(|p| runner.has_program(p)) {
+            continue;
+        }
+        let listed = Regex::new(pattern).map_err(|e| {
+            Error::Library(format!(
+                "manager `{}`: {pattern:?} is not a regex: {e}",
+                m.name
+            ))
+        })?;
+        let failure = match runner.run(argv) {
+            Ok(out) if out.success() => {
+                found.packages.extend(listed_in(&out.stdout, &listed, m));
+                continue;
+            }
+            Ok(out) => out
+                .stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("it failed without saying why")
+                .trim()
+                .to_string(),
+            Err(e) => e.to_string(),
+        };
+        found.unread.push(Skipped {
+            path: format!("the packages {} installed", m.name),
+            why: format!("`{}` could not list them: {failure}", argv.join(" ")),
+        });
+    }
+    Ok(found)
+}
+
+fn listed_in<'a>(
+    stdout: &'a str,
+    listed: &'a Regex,
+    m: &'a Manager,
+) -> impl Iterator<Item = Package> + 'a {
+    stdout
+        .lines()
+        .filter_map(move |line| capture(listed, line))
+        .map(move |name| Package {
+            name,
+            kind: m.kind().to_string(),
+            manager: m.name.clone(),
+        })
 }
 
 fn capture(re: &Regex, text: &str) -> Option<String> {

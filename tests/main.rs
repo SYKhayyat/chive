@@ -19,6 +19,7 @@ mod defects_that_lost_data_tests;
 mod fake_tools;
 mod harness;
 mod holes_say_which_recipes_declined_tests;
+mod installed_packages_are_part_of_the_archive_tests;
 mod not_needed_is_not_the_same_as_delete_it_tests;
 mod path_containment_tests;
 mod restore_plans_first_then_applies_tests;
@@ -38,6 +39,7 @@ const DECLARED: &[&str] = &[
     "cli_tests",
     "defects_that_lost_data_tests",
     "holes_say_which_recipes_declined_tests",
+    "installed_packages_are_part_of_the_archive_tests",
     "not_needed_is_not_the_same_as_delete_it_tests",
     "path_containment_tests",
     "restore_plans_first_then_applies_tests",

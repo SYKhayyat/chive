@@ -263,6 +263,9 @@ file back. `root = true` says both change the system (D39).
 directory. A file anywhere else is never asked about. Whether a manager's
 program is on `PATH` is looked up once per scan, not once per file.
 
+`list` + `list_match` is how a manager says what the owner installed on purpose
+(D42) — see "Installed packages" below.
+
 `kind` is what makes one entry restorable by a different manager. `apt`,
 `pacman`, `dnf`, `apk`, `xbps` and `brew` share the kind `system`: a package one
 of them found is installed by whichever of them the target has, preferring the
@@ -274,6 +277,36 @@ Shipped managers: `dpkg`, `pacman`, `rpm`, `dnf`, `apk`, `xbps` (Linux system
 packages), `brew` (any of Homebrew's Cellars), `cargo` (`~/.cargo/bin`) and `go`
 (`~/go/bin`). Nix is deliberately absent: no verb re-derives a file from a
 derivation path on a fresh machine.
+
+### Installed packages (D42)
+
+A machine is its files and the software its owner installed. A scan of a home
+directory never walks where a system package lives, so the packages are asked
+for directly: each manager on the machine that has a `list` command is run
+once, and every package it names — the ones installed on purpose, not their
+dependencies — is recorded in the catalog as a `[[packages]]` row.
+
+```toml
+[[packages]]
+name = "ripgrep"
+kind = "system"
+manager = "brew"
+```
+
+A package is not a file and is in none of the three states: it is installed or
+it is not. `restore` with no paths installs the ones this machine lacks, before
+any file, by the same resolution as a file's `install-package` — a manager of
+the same kind, preferring the one that listed it, refused by name where none
+fits. What this machine's managers already list is left alone. chive adds; it
+never uninstalls.
+
+A manager that is here and cannot list its packages is recorded in
+`[[skipped]]` and named: its packages are missing from the archive, which is
+not the same as there being none.
+
+Shipped `list` rows: `dpkg` (`apt-mark showmanual`), `pacman` (`-Qqe`), `dnf`
+(`repoquery --userinstalled`), `apk` (`/etc/apk/world`), `xbps` (`xbps-query
+-m`), `brew` (`leaves`), `cargo` (`install --list`).
 
 ### The four recipes that ship (D27)
 
@@ -516,8 +549,8 @@ first, shows what it will do, then applies exactly that.
 - **The root** is `--root <dir>`; without it, the archive's own root while that
   exists on this machine, and this machine's home when it does not (which is
   every archive that came from another machine).
-- **What is restored** is every `backed-up` entry, or only the named paths,
-  minus `--exclude`. Paths are named as they will be on disk (D36): absolute,
+- **What is restored** is every `backed-up` entry and every recorded package
+  this machine lacks (D42) — or only the named paths — minus `--exclude`. Paths are named as they will be on disk (D36): absolute,
   or relative to where the owner is standing, and inside the root.
 
 ### The plan
@@ -802,6 +835,12 @@ scanned_at = "2026-11-29T12:00:00+00:00"
 host = "desktop"
 next_seq = 3                 # the next mark's sequence number
 
+# what the owner installed on purpose, as the managers listed it
+[[packages]]
+name = "ripgrep"
+kind = "system"
+manager = "dpkg"
+
 # what the last scan met and could not put in a state
 [[skipped]]
 path = "Private"
@@ -925,7 +964,10 @@ A `needs-backup` or `not-needed` mark speaks for its path and everything below
 it (D35).
 
 Skipped fields: `path` (string) — as the scan saw it, relative to the root,
-and not necessarily writable as a catalog path; `why` (string). The list is
+and not necessarily writable as a catalog path, or a description such as "the
+packages brew installed"; `why` (string). The list is replaced by each scan.
+
+Package fields: `name`, `kind`, `manager` (strings, all required). The list is
 replaced by each scan.
 
 An empty `files` or `marks` list is left out of the file rather than written as
@@ -964,7 +1006,9 @@ Scanned 8 files:
 
 1 backed-up file is not here any more. `chive restore` rebuilds it, `chive status --missing` lists it, `chive scan --forget-missing` drops it.
 
-Could not account for 1 path — whatever is there is in no state at all:
+Recorded 42 installed packages (brew 35, cargo 7). `chive restore` installs the ones a machine lacks.
+
+Not accounted for (1) — in no state, and missing from the archive:
   Private: could not be read: Permission denied (os error 13)
 
 Not looked inside, by name (`ignore` in config.toml): 3
@@ -972,7 +1016,7 @@ Not looked inside, by name (`ignore` in config.toml): 3
   .git x1  dotfiles/.git
 ```
 
-The last three paragraphs appear only when there is something to say.
+The last four paragraphs appear only when there is something to say.
 
 ### chive status
 
@@ -1155,9 +1199,8 @@ the catalog carries and asks before going on, unless `--yes` (D40).
 - Deciding what "absent" means beyond "nothing is at the path" (D3, open).
 - Pinning a version. A restore installs a package as its repository has it
   now, and checks out a branch as it is now — not as either was when scanned.
-- An inventory of installed packages. The catalog is one tree; a home scan
-  does not record what a system package manager installed elsewhere
-  (`decisions.md`, "Still open after 11-29").
+- Uninstalling. The archive lists what the owner installed; a restore installs
+  what is missing and never removes what the archive does not mention.
 
 ## Platform support
 

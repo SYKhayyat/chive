@@ -45,6 +45,7 @@ pub const GIT_ENV: &[(&str, &str)] = &[
 ///   <root>/owners      which fake package owns which file
 ///   <root>/crates      which fake crate installs which binary
 ///   <root>/changed     which package files were edited after install
+///   <root>/installed   which packages the owner installed on purpose
 ///   <root>/calls.log   every fake-tool invocation
 pub struct Env {
     _scratch: tempfile::TempDir,
@@ -56,6 +57,7 @@ pub struct Env {
     owners: PathBuf,
     crates: PathBuf,
     changed: PathBuf,
+    installed: PathBuf,
     calls: PathBuf,
 }
 
@@ -78,6 +80,7 @@ impl Env {
             owners: root.join("owners"),
             crates: root.join("crates"),
             changed: root.join("changed"),
+            installed: root.join("installed"),
             calls: root.join("calls.log"),
             root,
         };
@@ -139,6 +142,7 @@ impl Env {
             .env("CHIVE_FAKE_OWNERS", &self.owners)
             .env("CHIVE_FAKE_CRATES", &self.crates)
             .env("CHIVE_FAKE_CHANGED", &self.changed)
+            .env("CHIVE_FAKE_INSTALLED", &self.installed)
             .env("CHIVE_FAKE_LOG", &self.calls);
         for (k, v) in GIT_ENV {
             c.env(k, v);
@@ -347,6 +351,11 @@ impl Env {
     /// Say that fake package `pkg` owns `home/<rel>`, without creating it.
     pub fn owns(&self, pkg: &str, rel: &str) {
         append(&self.owners, &format!("{pkg} {rel}\n"));
+    }
+
+    /// Say that the owner installed fake package `pkg` on purpose.
+    pub fn installed(&self, pkg: &str) {
+        append(&self.installed, &format!("{pkg}\n"));
     }
 
     /// Say that `home/<rel>` no longer matches what fake package `pkg` ships.

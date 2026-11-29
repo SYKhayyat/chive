@@ -356,6 +356,24 @@ fn cmd_scan(app: &App, root: &Path, options: &ScanOptions, to: Option<PathBuf>) 
             thousands(removable)
         );
     }
+    if !catalog.packages().is_empty() {
+        let mut per_manager: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in catalog.packages() {
+            *per_manager.entry(p.manager.as_str()).or_default() += 1;
+        }
+        let n = catalog.packages().len();
+        println!();
+        println!(
+            "Recorded {} installed {} ({}). `chive restore` installs the ones a machine lacks.",
+            thousands(n),
+            plural(n, "package", "packages"),
+            per_manager
+                .iter()
+                .map(|(m, n)| format!("{m} {}", thousands(*n)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     if !scanned.missing.is_empty() {
         let n = scanned.missing.len();
         println!();
@@ -405,9 +423,8 @@ fn print_skipped(catalog: &Catalog, limit: usize) {
     }
     println!();
     println!(
-        "Could not account for {} {} — whatever is there is in no state at all:",
-        thousands(skipped.len()),
-        plural(skipped.len(), "path", "paths")
+        "Not accounted for ({}) — in no state, and missing from the archive:",
+        thousands(skipped.len())
     );
     for s in skipped.iter().take(limit) {
         println!("  {}: {}", s.path, s.why);
@@ -601,6 +618,12 @@ fn cmd_stats(app: &App) -> Result<i32> {
         println!(
             "  backed up but not here: {:>6}  <- `chive restore` rebuilds these",
             thousands(missing)
+        );
+    }
+    if !c.packages().is_empty() {
+        println!(
+            "  installed packages:  {:>9}  <- recorded beside the files; `chive restore` installs them",
+            thousands(c.packages().len())
         );
     }
     if !c.skipped().is_empty() {
@@ -882,6 +905,17 @@ fn cmd_restore(
     let library = app.library(&config)?;
     let has_program = |p: &str| app.has_program(p);
     let machine = app.machine(&has_program);
+    // Asked once: what this machine's own managers say is installed.
+    let installed: std::collections::HashSet<(String, String)> =
+        if catalog.packages().is_empty() || !only.is_empty() {
+            Default::default()
+        } else {
+            crate::probe::package::inventory(&library, app.runner(), Os::current())?
+                .packages
+                .into_iter()
+                .map(|p| (p.kind, p.name))
+                .collect()
+        };
     let make_plan = |run_shell_text: bool| {
         restore::plan(
             &catalog,
@@ -891,6 +925,7 @@ fn cmd_restore(
                 root: &root,
                 overwrite: config.overwrite(),
                 run_shell_text,
+                installed: &installed,
             },
             &only,
             &except,
@@ -993,6 +1028,7 @@ fn cmd_restore(
     for (path, outcome) in &outcomes {
         match outcome {
             Outcome::Restored => println!("restored:     {path}"),
+            Outcome::Installed => println!("installed:    {path}"),
             Outcome::RestoredDangling(target) => {
                 println!("restored:     {path} — a link to {target}, which is not there")
             }
@@ -1022,7 +1058,8 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
         catalog.scanned_at
     );
 
-    let running = plan.to_run().count();
+    let running = plan.to_run().filter(|i| !i.package).count();
+    let installing = plan.to_run().filter(|i| i.package).count();
     let fallback = plan.steps.iter().filter(|c| c.if_still_missing).count();
     println!();
     print!(
@@ -1033,6 +1070,13 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
         print!(
             ", and up to {} more only for a file still missing by then,",
             thousands(fallback)
+        );
+    }
+    if installing > 0 {
+        print!(
+            " to install {} {} and",
+            thousands(installing),
+            plural(installing, "package", "packages")
         );
     }
     println!(" to restore {} file(s):", thousands(running));
@@ -1124,6 +1168,17 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
             "{} file(s) in the way will be replaced with no copy kept (policy.restore.overwrite = \"overwrite\"). \
              If a recipe fails, what it would have replaced is put back.",
             thousands(replaced)
+        );
+    }
+
+    let installed = plan.installed_already().count();
+    if installed > 0 {
+        println!();
+        println!(
+            "Installed already: {} {}, left as {}.",
+            thousands(installed),
+            plural(installed, "package", "packages"),
+            plural(installed, "it is", "they are"),
         );
     }
 

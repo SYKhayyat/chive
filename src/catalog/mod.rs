@@ -230,6 +230,23 @@ pub struct Catalog {
     files: Vec<FileEntry>,
     marks: MarkLog,
     skipped: Vec<Skipped>,
+    packages: Vec<Package>,
+}
+
+/// A package the owner installed on purpose, as a manager on the scanned
+/// machine listed it. Not a file: a scan of a home directory never walks
+/// where a system package lives, and the software on a machine is as much a
+/// part of it as the files.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    pub name: String,
+    /// The namespace the name lives in: any manager of this kind installs it.
+    pub kind: String,
+    /// The manager that listed it, preferred where the target has it.
+    pub manager: String,
 }
 
 /// Something the last scan met and could not put in a state: a directory it
@@ -277,7 +294,19 @@ impl Catalog {
             files,
             marks,
             skipped: Vec::new(),
+            packages: Vec::new(),
         })
+    }
+
+    pub fn with_packages(mut self, mut packages: Vec<Package>) -> Self {
+        packages.sort();
+        packages.dedup();
+        self.packages = packages;
+        self
+    }
+
+    pub fn packages(&self) -> &[Package] {
+        &self.packages
     }
 
     pub fn with_skipped(mut self, skipped: Vec<Skipped>) -> Self {
@@ -347,6 +376,7 @@ impl Catalog {
                 .collect(),
             marks: self.marks.clone(),
             skipped: self.skipped.clone(),
+            packages: self.packages.clone(),
         }
     }
 

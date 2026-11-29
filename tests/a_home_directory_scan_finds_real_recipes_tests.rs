@@ -144,7 +144,11 @@ fn each_package_manager_is_started_a_bounded_number_of_times() {
     let calls = env.calls();
     let cargo = calls.iter().filter(|c| c.starts_with("cargo")).count();
     let pm = calls.iter().filter(|c| c.starts_with("pm-owner")).count();
-    assert_eq!(cargo, 1, "an inventory is read once per scan: {calls:?}");
+    assert_eq!(
+        cargo, 2,
+        "cargo is asked twice per scan however many files there are — which files \
+         it owns, and which crates were installed on purpose: {calls:?}"
+    );
     assert_eq!(
         pm, 2,
         "a manager is asked only about files in its territory: {calls:?}"

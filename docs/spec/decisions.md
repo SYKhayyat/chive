@@ -14,7 +14,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D7 | Category taxonomy: extension lists vs MIME-type detection | **open** | MVP: extension lists. MIME can be added without changing the catalog format. |
 | D12 | GUI framework: Tauri vs egui/iced | **open** | MVP: CLI only. GUI is phase 2. |
 | D13 | Project license | **ruled 10-06: MIT** | Was open; `Cargo.toml` said MIT while `README.md` and `docs/SUMMARY.md` said all-rights-reserved and no LICENSE file existed. MIT wins because it is the only value a machine reads. LICENSE file added. |
-| D32–D41 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
+| D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
 
 ## Ruled decisions
 
@@ -330,7 +330,7 @@ Every open question lives here with a status. Do not answer an open question in 
 On 11-29 the owner read an audit of the 11-28 rewrite — what the code did
 against the brief, the spec, and what the software ought to do where nobody
 had written it down — and answered it with: *"please fix every finding
-thoroughly, at its root. make your own decisions."* D32–D41 are those
+thoroughly, at its root. make your own decisions."* D32–D42 are those
 decisions. Each is **ruled by delegation**: made by the agent that did the
 work, on that instruction, and the owner's to reverse like any other. Each
 entry opens with what the audit found, on the real binary.
@@ -420,9 +420,18 @@ entry opens with what the audit found, on the real binary.
   - An entry a declaration decided records which declaration (`declaration = "<as the owner named it>"`), so a machine that has not loaded it can say which to load. A declaration named by URL may be held at a commit, tag or branch (`<url>#<rev>`); `library fetch` does not move a pinned one. A relative path in `config.toml` is relative to `config.toml`.
   - A link whose absolute target is inside the home directory but outside the scanned tree is recorded against `{home}`.
 
+### D42 — What the owner installed is part of the archive (ruled by delegation 11-29)
+
+- **Found**: `chive scan ~/` recorded no system packages at all. The catalog is one tree, and what `apt` or `brew` installed lives in another. "The `home.nix` you never wrote" is, more than anything, a list of packages.
+- **Ruling**: a manager row may carry `list` + `list_match`: a command, run once per scan, that lists the packages the owner installed *on purpose* — `apt-mark showmanual`, `pacman -Qqe`, `brew leaves` — not the ones that came along as dependencies. They are recorded in the catalog as `[[packages]]` (name, kind, the manager that listed it), beside the files and not as files.
+  - `restore` with no paths installs the packages this machine lacks, before any file, through the same `install-package` resolution as a file's (so the same kinds, and the same refusal by name where no manager fits). What this machine's own managers already list is left alone. Naming files restores files only.
+  - A manager that is installed and cannot list its packages is named, in `[[skipped]]`, wherever holes are counted. Its packages are missing from the archive, which is different from there being none.
+  - A package has no file to check, so its install succeeds when the command does, and the `repair` step is not used.
+- **Not built**: versions (see below); `go` (it has no list of what was installed on purpose); removing from the target what the archive does not list — chive adds, and never uninstalls.
+- **Not verified**: every `list` row. `brew leaves` could not run where this was written (the Homebrew there belongs to another user, which is how the "cannot list" path was found); the Linux rows follow each tool's documentation.
+
 ### Still open after 11-29
 
-- **A home scan records no system packages.** The catalog is one tree; what `apt` installed lives in another. Scanning `/usr` into a second store works and is not what "the `home.nix` you never wrote" promises. An inventory of installed packages is a new part of the model — what counts as installed *by the owner*, per manager — and is the owner's to shape.
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
 - D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #39's folder recipes, #41's grouped rendering, #42, #44, #61.

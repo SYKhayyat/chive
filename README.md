@@ -136,6 +136,11 @@ chive ships four recipes:
 `chive library` prints the library in force on this machine: every recipe, every
 package manager, where each came from, and whether it can run here.
 
+A scan also records what you installed on purpose — `brew leaves`, `apt-mark
+showmanual`, `pacman -Qqe` and the like — even though it never walks where
+those packages live. `chive restore` installs the ones a new machine lacks,
+before any file.
+
 ## Marking files
 
 Your mark moves a file between the three states, and says exactly how to back it

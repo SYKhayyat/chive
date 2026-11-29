@@ -176,6 +176,12 @@ pub struct Manager {
     /// Regex; capture 1 of a line of `changed`'s output is such a file.
     #[serde(default)]
     pub changed_match: Option<String>,
+    /// argv listing the packages the owner installed on purpose.
+    #[serde(default)]
+    pub list: Option<Vec<String>>,
+    /// Regex; capture 1 of a line of `list`'s output is such a package.
+    #[serde(default)]
+    pub list_match: Option<String>,
     #[serde(skip)]
     pub origin: String,
 }
@@ -392,6 +398,15 @@ impl Library {
         &self.managers
     }
 
+    /// The recipe that installs what the manager `name` lists.
+    pub fn package_recipe(&self, name: &str) -> String {
+        self.managers
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| m.recipe.clone())
+            .unwrap_or_else(install_package)
+    }
+
     pub fn bindings(&self) -> &BTreeMap<String, Binding> {
         &self.bindings
     }
@@ -595,13 +610,19 @@ fn check_manager_row(m: &Manager) -> std::result::Result<(), String> {
         return Err(at("`inventory_*` has no `inventory` to read".into()));
     }
     regex("changed_match", &m.changed_match)?;
-    match (&m.changed, &m.changed_match) {
-        (None, None) => {}
-        (Some(argv), Some(_)) if !argv.is_empty() => {}
-        _ => {
-            return Err(at(
-                "`changed` needs a program and a `changed_match`, and neither stands alone".into(),
-            ));
+    regex("list_match", &m.list_match)?;
+    for (field, argv, pattern) in [
+        ("changed", &m.changed, &m.changed_match),
+        ("list", &m.list, &m.list_match),
+    ] {
+        match (argv, pattern) {
+            (None, None) => {}
+            (Some(argv), Some(_)) if !argv.is_empty() => {}
+            _ => {
+                return Err(at(format!(
+                    "`{field}` needs a program and a `{field}_match`, and neither stands alone"
+                )));
+            }
         }
     }
     Ok(())

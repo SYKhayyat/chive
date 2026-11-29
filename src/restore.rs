@@ -65,6 +65,9 @@ pub enum Fate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    /// A package to install rather than a file to rebuild. Nothing is at
+    /// `dest` to check afterwards: the manager's exit status is the answer.
+    pub package: bool,
     pub path: String,
     /// `None` for a path the owner named that the archive does not back up.
     pub call: Option<RecipeCall>,
@@ -93,7 +96,14 @@ impl Plan {
     pub fn already_here(&self) -> impl Iterator<Item = &Item> {
         self.items
             .iter()
-            .filter(|i| matches!(i.fate, Fate::AlreadyHere))
+            .filter(|i| !i.package && matches!(i.fate, Fate::AlreadyHere))
+    }
+
+    /// Packages the archive lists that this machine already has.
+    pub fn installed_already(&self) -> impl Iterator<Item = &Item> {
+        self.items
+            .iter()
+            .filter(|i| i.package && matches!(i.fate, Fate::AlreadyHere))
     }
 
     pub fn to_run(&self) -> impl Iterator<Item = &Item> {
@@ -141,6 +151,9 @@ pub struct Terms<'t> {
     /// that can say anything about who wrote it, so for one handed over from
     /// elsewhere this is a separate yes from the owner.
     pub run_shell_text: bool,
+    /// The packages this machine's own managers list as installed, as
+    /// (kind, name). One of these is not installed again.
+    pub installed: &'t HashSet<(String, String)>,
 }
 
 /// Why shell text is not run without being asked for.
@@ -187,6 +200,60 @@ pub fn plan(
     });
     selected.dedup_by_key(|(path, _)| *path);
 
+    // The software comes first, and only with the whole archive: naming files
+    // asks for those files.
+    for package in catalog.packages().iter().filter(|_| only.is_empty()) {
+        let call = RecipeCall::new(
+            library.package_recipe(&package.manager),
+            [
+                ("package", package.name.as_str()),
+                ("kind", package.kind.as_str()),
+                ("manager", package.manager.as_str()),
+            ],
+        );
+        let label = format!("package {}", package.name);
+        let here = (package.kind.clone(), package.name.clone());
+        let fate = if terms.installed.contains(&here) {
+            Fate::AlreadyHere
+        } else {
+            let place = Place {
+                rel: &label,
+                root,
+                dest: root,
+            };
+            match library.resolve(&call, crate::model::DecidedBy::Chive, &place, machine) {
+                Err(why) => Fate::Refused(format!("{}: {why}", call.recipe)),
+                Ok(resolved) => Fate::Run {
+                    via: resolved.via,
+                    // The second command of a manager row repairs a file that
+                    // an install left missing. A package has no file to miss.
+                    steps: resolved
+                        .steps
+                        .into_iter()
+                        .filter(|command| !command.if_still_missing)
+                        .map(|command| {
+                            *step_index.entry(command.clone()).or_insert_with(|| {
+                                steps.push(command);
+                                steps.len() - 1
+                            })
+                        })
+                        .collect(),
+                    writes_dest: false,
+                    aside: None,
+                    left_in_place: false,
+                    shell_text: false,
+                },
+            }
+        };
+        items.push(Item {
+            package: true,
+            path: label,
+            call: Some(call),
+            dest: root.to_path_buf(),
+            fate,
+        });
+    }
+
     for (path, entry) in selected {
         let dest_or = resolve_under(root, path);
         let dest = dest_or
@@ -196,6 +263,7 @@ pub fn plan(
         let call = entry.and_then(|e| e.recipe()).cloned();
         let mut item = |fate: Fate| {
             items.push(Item {
+                package: false,
                 path: path.to_string(),
                 call: call.clone(),
                 dest: dest.clone(),
@@ -373,6 +441,8 @@ fn leads_outside(dest: &Path, root: &Path) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Restored,
+    /// A package's install command succeeded.
+    Installed,
     /// A link is back, and what it points at is not there (yet).
     RestoredDangling(String),
     AlreadyHere,
@@ -473,6 +543,7 @@ pub fn apply(
                 Fate::Run { aside, .. } => {
                     let problem = match failed.remove(&i) {
                         Some(why) => Some(why),
+                        None if item.package => return (item.path.clone(), Outcome::Installed),
                         None if present(&item.dest) => None,
                         None => Some(format!(
                             "the commands succeeded, but nothing is at {}",
@@ -674,6 +745,7 @@ mod restore_tests {
             root,
             overwrite,
             run_shell_text: true,
+            installed: &HashSet::new(),
         };
         plan(c, &lib, &machine, &terms, &only, &[])
     }
@@ -792,6 +864,7 @@ steps = [
             root: &m.root,
             overwrite: Overwrite::Refuse,
             run_shell_text: true,
+            installed: &HashSet::new(),
         };
         let p = plan(&c, &lib, &machine, &terms, &[], &[]);
         let root = m.root.clone();

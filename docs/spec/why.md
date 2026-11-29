@@ -789,6 +789,29 @@ requests to most managers. `dnf install` on an installed package does nothing;
 the first and a damaged one needs the second, so the row carries both and the
 second runs only if the file is still missing.
 
+## What was installed is part of the machine (D42)
+
+chive called itself the `home.nix` nobody wrote, and a `home.nix` is first of
+all a list of packages. A scan of `~/` could not see one: system packages live
+in `/usr`, `/opt/homebrew`, somewhere that is not the home. Scanning those
+trees into further stores records every file a package owns, which is the
+wrong shape for the question — the owner did not install ten thousand files,
+they installed forty packages.
+
+So the managers are asked what was installed *on purpose*. Each has a command
+for exactly that (`apt-mark showmanual`, `pacman -Qqe`, `brew leaves`), because
+each needs the distinction itself, to know what an autoremove may take.
+Dependencies are left out on purpose: they are the manager's business, and
+recording them would pin the old machine's dependency tree onto the new one.
+
+A package is not given a state. The three states answer "is this file backed
+up?", and a package is not a file the archive could fail to rebuild: it is in
+the list or it is not.
+
+A manager that is installed and cannot produce its list is named, because the
+first real machine this ran on had exactly that — a Homebrew owned by another
+user — and "no packages recorded" would have read as "nothing was installed".
+
 ## The catalog follows its owner (D41)
 
 The marks are the one thing in the catalog nobody can regenerate. A scan had

@@ -152,6 +152,9 @@ impl App {
                 )
             },
         )?;
+        let inventory = crate::probe::package::inventory(&library, self.runner(), Os::current())?;
+        let mut skipped = scanned.skipped;
+        skipped.extend(inventory.unread);
         let catalog = Catalog::new(
             root.to_string_lossy().into_owned(),
             chrono::Utc::now().to_rfc3339(),
@@ -159,7 +162,8 @@ impl App {
             scanned.files,
             marks,
         )?
-        .with_skipped(scanned.skipped);
+        .with_skipped(skipped)
+        .with_packages(inventory.packages);
         Ok(ScanOutcome {
             catalog,
             ignored: scanned.ignored,

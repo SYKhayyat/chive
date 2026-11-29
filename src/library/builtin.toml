@@ -66,6 +66,12 @@
 #                          of its files, placed by `inventory_path` ({file}).
 #   territory  the directories its files live under; a file anywhere else is
 #              never asked about. {home} is the home directory.
+#   list + list_match
+#              run argv once per scan; capture 1 of the regex, against each
+#              line of stdout, is a package the owner installed on purpose —
+#              not one that came along as a dependency. These are recorded in
+#              the catalog beside the files, and a restore installs the ones
+#              the target lacks.
 #   changed + changed_match
 #              run argv once per package ({package}); capture 1 of the regex,
 #              against each line of stdout, is a file whose content is no
@@ -140,6 +146,8 @@ name_match = '^([^: ]+)'
 territory = ["/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt", "/var/lib/dpkg"]
 install = ["apt-get", "install", "-y", "--reinstall", "{package}"]
 root = true
+list = ["apt-mark", "showmanual"]
+list_match = '^(\S+)$'
 changed = ["dpkg", "--verify", "{package}"]
 changed_match = '^(?:..5\S*|missing)\s+(?:[a-z]\s+)?(/.*)$'
 
@@ -153,6 +161,8 @@ name_match = '(?m)^[^ ].* is owned by ([^ ]+)'
 territory = ["/usr", "/etc", "/var/lib/pacman", "/var/cache/pacman"]
 install = ["pacman", "-S", "--noconfirm", "{package}"]
 root = true
+list = ["pacman", "-Qqe"]
+list_match = '^(\S+)$'
 
 # Fedora / RHEL / CentOS / openSUSE-with-rpm. --queryformat asks rpm for the
 # bare name, so no regex has to guess where a name ends and a version begins.
@@ -180,6 +190,8 @@ territory = ["/usr", "/etc", "/var/lib/rpm", "/var/cache/dnf"]
 install = ["dnf", "-y", "install", "{package}"]
 repair = ["dnf", "-y", "reinstall", "{package}"]
 root = true
+list = ["dnf", "repoquery", "--userinstalled", "--queryformat", "%{name}\n"]
+list_match = '^([A-Za-z0-9_+.-]+)$'
 
 # Alpine. `apk info -W <path>` is path-first: "<path> is owned by
 # <pkg>-<ver>-r<rev>".
@@ -193,6 +205,8 @@ territory = ["/usr", "/etc", "/lib", "/bin", "/sbin", "/var/lib/apk"]
 install = ["apk", "add", "{package}"]
 repair = ["apk", "fix", "{package}"]
 root = true
+list = ["cat", "/etc/apk/world"]
+list_match = '^([^<>=~@\s]+)'
 
 # Void. `xbps-query -o <path>` answers "<pkg>-<ver>_<rev>: <path> (<type>)".
 [[manager]]
@@ -205,6 +219,8 @@ territory = ["/usr", "/etc", "/var/db/xbps"]
 install = ["xbps-install", "-Sy", "{package}"]
 repair = ["xbps-install", "-fy", "{package}"]
 root = true
+list = ["xbps-query", "-m"]
+list_match = '^(.+)-[^-_]+_[0-9]+$'
 
 # Homebrew. A file under a Cellar belongs to the formula whose directory holds
 # it, under any of Homebrew's documented prefixes.
@@ -214,6 +230,8 @@ kind = "system"
 os = ["macos", "linux"]
 owns_path = '^(?:/opt/homebrew|/usr/local|/home/linuxbrew/\.linuxbrew|{home}/\.linuxbrew)/Cellar/([^/]+)/'
 install = ["brew", "reinstall", "{package}"]
+list = ["brew", "leaves"]
+list_match = '^(\S+)$'
 
 # Cargo installs into the home directory. `cargo install --list` prints
 # "<crate> v<version>:" followed by its binaries, indented. A crate installed
@@ -227,6 +245,8 @@ inventory_file = '^\s+(\S+)$'
 inventory_path = "{home}/.cargo/bin/{file}"
 install = ["cargo", "install", "{package}"]
 repair = ["cargo", "install", "--force", "{package}"]
+list = ["cargo", "install", "--list"]
+list_match = '^(\S+) v\S+:$'
 
 # Go installs into the home directory. `go version -m <file>` prints the main
 # package on a "path" line; a binary built from a local checkout has the module
