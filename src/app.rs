@@ -1,142 +1,115 @@
-//! The application context: the store plus the concrete runner, and the two
-//! persistence operations that every command passes through.
-//!
-//! Commands do not touch files directly; they load a [`Catalog`], transform it,
-//! and save it via [`App::save_catalog`]. That is the whole persistence path —
-//! the TOML *is* the store, so D9 ("the TOML is the truth") is enforced by there
-//! being nothing else to disagree with it.
+//! The application context: the store, the runner, and the few operations
+//! every command passes through.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::catalog::Catalog;
-use crate::catalog::toml;
+use crate::catalog::{Catalog, home_dir, real_path, toml};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::provenance::config::Table as AdapterTable;
-use crate::provenance::package::PackageDetector;
-use crate::runner::Real;
-use crate::scan::{self, Scanner};
+use crate::library::{self, Library, Machine, Os};
+use crate::probe::Ladder;
+use crate::runner::{Real, Runner};
+use crate::scan::Scanner;
 use crate::store::Store;
 
-/// Everything a command needs that is not its arguments.
 pub struct App {
     pub store: Store,
-    pub dry_run: bool,
-    runner: Real,
-    package: PackageDetector,
+    runner: Box<dyn Runner>,
+    /// Declarations named on the command line, applied after the config's.
+    declare: Vec<String>,
+    /// PATH is consulted once per program, not once per file that needs it.
+    programs: RefCell<HashMap<String, bool>>,
 }
 
 impl App {
-    /// Build the app. The package-adapter table is loaded from the built-in
-    /// set plus any user adapters under `<store>/adapters`.
-    pub fn new(store: Store, dry_run: bool) -> Result<App> {
-        let adapters_dir = store.dir.join("adapters");
-        let package = PackageDetector::new(AdapterTable::load(&adapters_dir)?)?;
-        let runner = Real { dry_run };
-        Ok(App {
+    pub fn new(store: Store, declare: Vec<String>) -> App {
+        App::with_runner(store, Box::new(Real), declare)
+    }
+
+    pub fn with_runner(store: Store, runner: Box<dyn Runner>, declare: Vec<String>) -> App {
+        App {
             store,
-            dry_run,
             runner,
-            package,
-        })
-    }
-
-    pub fn runner(&self) -> &dyn crate::runner::Runner {
-        &self.runner
-    }
-
-    pub fn package(&self) -> &PackageDetector {
-        &self.package
-    }
-
-    /// Load the current catalog. The TOML file is the only truth (D9): the
-    /// derived index is never read as a fallback, because a stale index would
-    /// then impersonate a catalog the owner has deleted or replaced. No TOML
-    /// means no catalog — scan or import first.
-    pub fn load_catalog(&self) -> Result<Catalog> {
-        let truth = self.store.default_catalog_file();
-        if truth.exists() {
-            return toml::read(&truth);
+            declare,
+            programs: RefCell::default(),
         }
-        Err(Error::MissingCatalog)
     }
 
-    /// Persist a catalog by writing the TOML truth. That is the whole operation.
-    ///
-    /// There used to be a second step: rebuild a SQLite index over the same rows.
-    /// It had no reader outside its own tests — `db::load` and the version gate
-    /// were called from nowhere else — so every save paid a wholesale table
-    /// rebuild for a store nothing read, and D9's own rationale ("fast queries
-    /// (status, restorable-set)") named queries that do not exist: both readers
-    /// filter `catalog.files()` in memory. Deleted, along with `rusqlite` and the
-    /// five hand-written `FromStr` impls on the domain model that existed only to
-    /// feed it. Shall has no index at 142k lines either (issue #10).
+    pub fn runner(&self) -> &dyn Runner {
+        self.runner.as_ref()
+    }
+
+    pub fn config(&self) -> Result<Config> {
+        Config::load(&self.store.config_file())
+    }
+
+    /// Every declaration in force, in the order it is applied.
+    pub fn declarations(&self, config: &Config) -> Vec<String> {
+        config
+            .library
+            .declarations
+            .iter()
+            .chain(&self.declare)
+            .cloned()
+            .collect()
+    }
+
+    pub fn library(&self, config: &Config) -> Result<Library> {
+        library::source::load(&self.store, &self.declarations(config), self.runner())
+    }
+
+    pub fn has_program(&self, program: &str) -> bool {
+        *self
+            .programs
+            .borrow_mut()
+            .entry(program.to_string())
+            .or_insert_with(|| self.runner.has_program(program))
+    }
+
+    /// This machine, as a recipe is resolved against it.
+    pub fn machine<'a>(&self, has_program: &'a dyn Fn(&str) -> bool) -> Machine<'a> {
+        Machine {
+            os: Os::current(),
+            home: home_dir(),
+            has_program,
+        }
+    }
+
+    /// The catalog file is the only store. No file means no catalog.
+    pub fn load_catalog(&self) -> Result<Catalog> {
+        let file = self.store.default_catalog_file();
+        if !file.exists() {
+            return Err(Error::MissingCatalog);
+        }
+        toml::read(&file)
+    }
+
     pub fn save_catalog(&self, catalog: &Catalog) -> Result<()> {
         self.store.ensure()?;
         toml::write(catalog, &self.store.default_catalog_file())
     }
 
-    /// Re-decide one path against the current evidence, and return the catalog
-    /// with that entry replaced. The owner act log is untouched — this refreshes
-    /// the *view*, not the record.
-    /// The single owner of "what does this path look like now".
-    ///
-    /// Every verb routes through here: `scan` when it walks the tree, and
-    /// `teach`/`dispose`/`withdraw` when they record an act. They used to be four
-    /// copies of the rule, and they had already drifted — `teach` hardcoded
-    /// `present: false` on an absent path while `withdraw` went through the
-    /// scanner and got `present: true`. Same rule, two answers (issue #56).
-    pub fn rederive(&self, catalog: &Catalog, rel: &str) -> Result<Catalog> {
-        let root = Path::new(&catalog.root);
-        let act = catalog.acts().latest(rel).cloned();
-
-        // A binding act answers on the owner's word alone, so it needs no
-        // evidence. Skipping the scanner also skips the per-manager package
-        // probes and the Rhai compile that constructing one would cost a
-        // `teach` for nothing.
-        let entry = match act.as_ref().filter(|a| a.kind.is_binding()) {
-            Some(act) => scan::entry_from_act(rel, act, &root.join(rel)),
-            None => {
-                let config = Config::load(&self.store.config_file())?;
-                let no_extra: &[String] = &[];
-                let scanner = Scanner::new(
-                    &self.runner,
-                    &self.package,
-                    root,
-                    &config,
-                    no_extra,
-                    config.compile_rules()?,
-                );
-                scanner.rederive(root, rel, act.as_ref())?
-            }
-        };
-        let mut next = catalog.clone();
-        next.upsert(entry)?;
-        Ok(next)
-    }
-
-    /// Run a scan and return the catalog it produced (not yet persisted).
-    ///
-    /// The owner act log is read from the existing catalog and re-applied over
-    /// the fresh evidence, then carried onto the result. This is the whole of
-    /// #43's fix: the scanner is downstream of the owner's decisions, so a
-    /// routine rescan cannot erase one (D20). A scan against no existing catalog
-    /// simply starts with an empty log.
-    ///
-    /// The root is resolved to its absolute, symlink-free spelling *here*, so
-    /// nothing downstream ever holds what the owner typed (issue #34).
+    /// Scan `root` and return the catalog (not yet saved), with the owner's
+    /// marks from the existing catalog read and re-applied.
     pub fn scan(&self, root: &Path, extra_ignore: &[String]) -> Result<Catalog> {
         let root = canonical_scan_root(root)?;
-        let existing = self.load_catalog().ok();
-        let acts = existing
-            .as_ref()
-            .map(|c| c.acts().clone())
-            .unwrap_or_default();
+        let existing = match self.load_catalog() {
+            Ok(c) => Some(c),
+            Err(Error::MissingCatalog) => None,
+            // A catalog that is there and unreadable still holds the owner's
+            // marks. Scanning past it would write a fresh catalog over them.
+            Err(e) => {
+                return Err(Error::Refused(format!(
+                    "the catalog at {} cannot be read ({e}). A scan would replace it, and \
+                     every mark in it, with a new one. Repair or move the file, then scan again",
+                    self.store.default_catalog_file().display()
+                )));
+            }
+        };
         if let Some(c) = &existing {
             let recorded = Path::new(&c.root);
-            // Compare canonicalized forms: the recorded root is already
-            // canonical, but an older catalog may hold a spelling that is the
-            // same directory by another name.
             if recorded != root.as_path()
                 && std::fs::canonicalize(recorded).unwrap_or_else(|_| recorded.to_path_buf())
                     != root.as_path()
@@ -150,47 +123,79 @@ impl App {
                 )));
             }
         }
-        let config = Config::load(&self.store.config_file())?;
-        // The store, resolved, so chive never catalogs its own catalog. The
-        // default store is inside the home it scans, so the walk would otherwise
-        // record catalog.toml/config.toml/adapters as files of the machine and
-        // `clean` would delete the archive it was reading (issue #33). Resolved
-        // rather than matched by basename: a directory the *owner* named chive
-        // is still theirs to catalog.
+        let marks = existing
+            .as_ref()
+            .map(|c| c.marks().clone())
+            .unwrap_or_default();
+
+        let config = self.config()?;
+        let library = self.library(&config)?;
+        let home = resolved_home();
+        let ladder = Ladder::new(
+            &library,
+            self.runner(),
+            &root,
+            home.as_deref(),
+            Os::current(),
+        )?;
+        // The store usually sits inside the home being scanned; cataloging it
+        // would make the archive describe itself.
         let skip_dirs =
             [std::fs::canonicalize(&self.store.dir).unwrap_or_else(|_| self.store.dir.clone())];
         let scanner = Scanner::new(
-            &self.runner,
-            &self.package,
-            &root,
+            &library,
+            ladder,
             &config,
-            extra_ignore,
             config.compile_rules()?,
-        )
-        .with_skip_dirs(&skip_dirs);
-        let files = scanner.scan(&root, &acts)?;
+            extra_ignore,
+            &skip_dirs,
+        );
+        let files = scanner.scan(&root, &marks)?;
         Catalog::new(
             root.to_string_lossy().into_owned(),
-            now_iso(),
+            chrono::Utc::now().to_rfc3339(),
             hostname(),
             files,
-            acts,
+            marks,
         )
+    }
+
+    /// Re-decide one path against the marks and the evidence as they are now,
+    /// and return the catalog with that entry replaced (or dropped, when the
+    /// path is not here and nobody speaks for it).
+    pub fn rederive(&self, catalog: &Catalog, library: &Library, rel: &str) -> Result<Catalog> {
+        let root = PathBuf::from(&catalog.root);
+        let config = self.config()?;
+        let home = resolved_home();
+        let ladder = Ladder::new(
+            library,
+            self.runner(),
+            &root,
+            home.as_deref(),
+            Os::current(),
+        )?;
+        let scanner = Scanner::new(library, ladder, &config, config.compile_rules()?, &[], &[]);
+        let mut next = catalog.clone();
+        match scanner.entry_for(&root, rel, catalog.marks().latest(rel))? {
+            Some(entry) => next.upsert(entry)?,
+            None => next.remove(rel),
+        }
+        Ok(next)
     }
 }
 
-/// The absolute, symlink-free scan root.
+/// The home directory with its symlinks resolved. A scan compares it with
+/// paths under a resolved root, and `$HOME` is often spelled through a link.
+fn resolved_home() -> Option<PathBuf> {
+    home_dir().map(|h| real_path(&h))
+}
+
+/// The absolute, symlink-free scan root. Resolved once, here, so no later
+/// command resolves what the owner typed against whatever directory it runs in.
 ///
-/// A relative or symlinked root is resolved once, at the only moment the real
-/// filesystem path is known. Recording what the owner typed meant every later
-/// command resolved `.` against whatever cwd it happened to run from, so
-/// `clean` from another directory reported removals that never happened and
-/// silently dropped live entries (issue #34).
-///
-/// `canonicalize` fails only when the path does not exist — which is the case
-/// that must never scan as an empty catalog and overwrite a real one
-/// (issue #32). The refusal names that consequence rather than just "not found",
-/// because the two halves of #32 have one shared cause.
+/// `canonicalize` fails only for a path that does not exist, and that case
+/// must refuse: it would otherwise scan as an empty catalog and replace a real
+/// one.
 fn canonical_scan_root(root: &Path) -> Result<PathBuf> {
     std::fs::canonicalize(root).map_err(|e| {
         Error::Refused(format!(
@@ -201,20 +206,8 @@ fn canonical_scan_root(root: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Returns an RFC 3339 / ISO 8601 UTC timestamp for the catalog meta.
-fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339()
-}
-
-/// The hostname that produced a catalog, for the `host` column.
-///
-/// Asked of the kernel, not of `$HOSTNAME`: that variable is exported by
-/// interactive shells only, so a catalog written from a script, a timer, or a
-/// container recorded `host = "unknown"` and lost the one field that says which
-/// machine a catalog describes (issue #36).
-///
-/// Falls back to `$HOSTNAME` if the syscall somehow fails, then to
-/// `"unknown"` — never fails, because a missing hostname must not stop a scan.
+/// The machine's name, asked of the kernel: `$HOSTNAME` is exported by
+/// interactive shells only. Never fails — a missing name must not stop a scan.
 fn hostname() -> String {
     gethostname()
         .or_else(|| std::env::var("HOSTNAME").ok())
@@ -222,15 +215,11 @@ fn hostname() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `gethostname(2)`. `None` if the call fails or the answer is not UTF-8.
 #[cfg(unix)]
 fn gethostname() -> Option<String> {
-    // The buffer is a fixed 256 bytes: the Linux limit is 64 for the name
-    // itself, and POSIX allows 255. Retry on truncation rather than hand
-    // back a name that has been cut.
     let mut buf = vec![0u8; 256];
     // SAFETY: `buf` is exactly `buf.len()` bytes and the kernel writes no more
-    // than the limit above, well inside it.
+    // than that.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     if rc != 0 {
         return None;
@@ -247,109 +236,153 @@ fn gethostname() -> Option<String> {
 #[cfg(test)]
 mod app_tests {
     use super::*;
-    use crate::act::{Act, ActLog};
-    use crate::model::{Origin, Source, Verdict};
+    use crate::mark::{Mark, MarkKind, MarkLog};
+    use crate::model::{DecidedBy, State};
+    use crate::runner::Mock;
 
-    fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "chive-app-test-{}-{}",
-            std::process::id(),
-            rand_suffix()
-        ));
-        Store::at(dir)
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        app: App,
     }
 
-    /// A short unique suffix so parallel test threads get distinct stores.
-    fn rand_suffix() -> u64 {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        N.fetch_add(1, Ordering::SeqCst)
-    }
-
-    #[test]
-    fn save_then_load_round_trips_through_toml_truth() {
-        let app = App::new(store(), false).unwrap();
-        let entry = crate::model::FileEntry::new_restorable(
-            "a.txt".into(),
-            None,
-            "echo {dest}".into(),
-            Source::Verified,
-            Origin::Chive,
-            1,
-            None,
-        );
-        let c = Catalog::new(
-            "/root".into(),
-            "t".into(),
-            "h".into(),
-            vec![entry],
-            ActLog::default(),
-        )
-        .unwrap();
-        app.save_catalog(&c).unwrap();
-        let back = app.load_catalog().unwrap();
-        assert_eq!(back, c);
-    }
-
-    #[test]
-    fn load_with_nothing_anywhere_is_missing_catalog() {
-        let app = App::new(store(), false).unwrap();
-        // a fresh store has neither TOML nor DB
-        let err = app.load_catalog();
-        assert!(matches!(err, Err(Error::MissingCatalog)));
-    }
-
-    #[test]
-    fn scan_produces_catalog_metadata_and_entries() {
-        let app = App::new(store(), true).unwrap(); // dry_run: no subprocesses
+    fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
-        let c = app.scan(dir.path(), &[]).unwrap();
-        assert_eq!(c.root, dir.path().to_string_lossy());
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let app = App::with_runner(
+            Store::at(dir.path().join("store")),
+            Box::new(Mock::default()),
+            Vec::new(),
+        );
+        Fixture {
+            _dir: dir,
+            home,
+            app,
+        }
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let fx = fixture();
+        std::fs::write(fx.home.join("notes.md"), "x").unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        fx.app.save_catalog(&c).unwrap();
+        assert_eq!(fx.app.load_catalog().unwrap(), c);
+    }
+
+    #[test]
+    fn no_file_is_a_missing_catalog() {
+        let fx = fixture();
+        assert!(matches!(fx.app.load_catalog(), Err(Error::MissingCatalog)));
+    }
+
+    #[test]
+    fn a_scan_records_the_resolved_root_and_what_it_found() {
+        let fx = fixture();
+        std::fs::write(fx.home.join("notes.md"), "x").unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        assert_eq!(
+            c.root,
+            fx.home.canonicalize().unwrap().to_string_lossy(),
+            "the root is recorded resolved, not as typed"
+        );
         assert!(!c.scanned_at.is_empty());
         assert_eq!(c.files().len(), 1);
-        assert_eq!(c.files()[0].path, "notes.md");
-        // No package manager is present in dry-run and there is no .git, so
-        // the file is a hole: it matters, and chive cannot rebuild it.
-        assert_eq!(c.files()[0].verdict, Verdict::Unknown);
+        assert_eq!(c.files()[0].state(), State::NeedsBackup);
     }
 
     #[test]
-    fn a_scan_re_applies_the_owner_act_log_it_read() {
-        // Issue #43's chain, end to end: dispose a path, then rescan. The
-        // verdict must survive, because the scanner reads the log rather than
-        // replacing it.
-        let app = App::new(store(), true).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("junk.nef"), "x").unwrap();
+    fn a_scan_re_applies_the_marks_it_read() {
+        let fx = fixture();
+        std::fs::write(fx.home.join("junk.nef"), "x").unwrap();
+        let mut first = fx.app.scan(&fx.home, &[]).unwrap();
+        first
+            .record(Mark::plain("junk.nef", MarkKind::NotNeeded))
+            .unwrap();
+        fx.app.save_catalog(&first).unwrap();
+        let second = fx.app.scan(&fx.home, &[]).unwrap();
+        let e = second.by_path("junk.nef").unwrap();
+        assert_eq!(e.state(), State::NotNeeded);
+        assert_eq!(e.decided_by, DecidedBy::Owner);
+        assert_eq!(second.marks().len(), 1);
+    }
 
-        let first = app.scan(dir.path(), &[]).unwrap();
-        let mut first = first;
-        first.record(Act::dispose(0, "junk.nef")).unwrap();
-        app.save_catalog(&first).unwrap();
-
-        let second = app.scan(dir.path(), &[]).unwrap();
-        let e = second.by_path("junk.nef").expect("the path is still there");
+    #[test]
+    fn a_scan_refuses_to_replace_a_catalog_it_cannot_read() {
+        let fx = fixture();
+        std::fs::write(fx.home.join("a"), "x").unwrap();
+        fx.app.store.ensure().unwrap();
+        let file = fx.app.store.default_catalog_file();
+        std::fs::write(&file, "this is not a catalog").unwrap();
+        let err = fx.app.scan(&fx.home, &[]).unwrap_err();
+        assert!(matches!(err, Error::Refused(_)), "{err}");
         assert_eq!(
-            e.verdict,
-            Verdict::Disposable,
-            "a rescan must not erase the owner's decision"
+            std::fs::read_to_string(&file).unwrap(),
+            "this is not a catalog"
         );
-        assert_eq!(e.verdict_source, Origin::Owner);
     }
 
     #[test]
-    fn user_adapter_dir_is_loaded() {
-        let s = store();
-        let adapters = s.dir.join("adapters");
-        std::fs::create_dir_all(&adapters).unwrap();
-        std::fs::write(
-            adapters.join("user.toml"),
-            "[[manager]]\nname = \"carv\"\nos = [\"any\"]\nrestore = \"carv i {pkg}\"\n",
+    fn a_scan_of_a_different_tree_or_of_nothing_is_refused() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.home.join("sub")).unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        fx.app.save_catalog(&c).unwrap();
+        assert!(matches!(
+            fx.app.scan(&fx.home.join("sub"), &[]),
+            Err(Error::Refused(_))
+        ));
+        assert!(matches!(
+            fx.app.scan(&fx.home.join("absent"), &[]),
+            Err(Error::Refused(_))
+        ));
+        assert!(fx.app.scan(&fx.home.join("sub/.."), &[]).is_ok());
+    }
+
+    #[test]
+    fn the_store_is_never_cataloged() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let store = Store::at(home.join(".config/chive"));
+        std::fs::create_dir_all(&store.dir).unwrap();
+        std::fs::write(store.config_file(), "").unwrap();
+        std::fs::write(home.join("mine"), "x").unwrap();
+        let app = App::with_runner(store, Box::new(Mock::default()), Vec::new());
+        let c = app.scan(&home, &[]).unwrap();
+        let paths: Vec<_> = c.files().iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["mine"]);
+    }
+
+    #[test]
+    fn rederiving_a_path_agrees_with_a_rescan() {
+        let fx = fixture();
+        std::fs::write(fx.home.join("here"), "x").unwrap();
+        let scanned = fx.app.scan(&fx.home, &[]).unwrap();
+        let library = Library::builtin().unwrap();
+        let mut marks = MarkLog::default();
+        for m in [
+            Mark::plain("here", MarkKind::NotNeeded),
+            Mark::plain("absent", MarkKind::NotNeeded),
+            Mark::plain("released", MarkKind::Unmarked),
+        ] {
+            marks.append(m);
+        }
+        let mut marked = Catalog::new(
+            scanned.root.clone(),
+            scanned.scanned_at.clone(),
+            scanned.host.clone(),
+            scanned.files().to_vec(),
+            marks,
         )
         .unwrap();
-        let app = App::new(s, true).unwrap();
-        // 'any' OS managers survive; carv must be loaded after built-ins.
-        assert!(app.package().manager_names().contains(&"carv"));
+        for path in ["here", "absent", "released"] {
+            marked = fx.app.rederive(&marked, &library, path).unwrap();
+        }
+        fx.app.save_catalog(&marked).unwrap();
+        let rescanned = fx.app.scan(&fx.home, &[]).unwrap();
+        assert_eq!(rescanned.files(), marked.files());
+        assert!(marked.by_path("released").is_none());
+        assert!(!marked.by_path("absent").unwrap().seen.present);
     }
 }

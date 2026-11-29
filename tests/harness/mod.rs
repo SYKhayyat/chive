@@ -1,118 +1,148 @@
-//! **A real home, run like a human.**
+//! One scratch machine per `Env`, driven through the real `chive` binary.
 //!
-//! The host harness runs the real `chive` binary against a scratch filesystem
-//! laid out like a real home directory — real git repos (nested and flat), real
-//! symlinks, real editor temp files, real ignored `node_modules`, orphaned
-//! files, and package-owned files answered by real executable *fake* package
-//! managers on a scoped `PATH` (`tests/mock_providers`).
+//! Real: `git`, `sh`, `ln`, the filesystem, and the whole CLI. Fake: package
+//! managers (`tests/fake_tools`).
 //!
-//! Nothing is mocked *inside* chive's `Runner`: the real `git`, `sh`, and `ln`
-//! run. The only thing shadowed is the package-manager `PATH` — a harness must
-//! test what `dpkg -S` *would* say without letting it touch the real host.
-//!
-//! The invariant a hermetic test needs (from Shall): a test that can see the
-//! developer's real home or the repo's working dir is a test whose result means
-//! nothing. Every run pins `CHIVE_CONFIG_DIR`, `HOME`/`USERPROFILE`, `PATH`
-//! (fake managers first, real PATH after), and `current_dir` to the scratch
-//! root, so `~` and `git -C` never escape.
+//! A test that can see the developer's home, working directory or package
+//! manager is a test whose result means nothing — and one that could *run* the
+//! developer's package manager is worse. So `PATH` here is not the host's with
+//! a directory in front: it is two scratch directories and nothing else. `bin`
+//! holds the fakes a test installs, `tools` holds pass-throughs to the handful
+//! of real programs the suite needs. `brew`, `apt-get` and the real `cargo` are
+//! simply not there to be found.
 
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::mock_providers::{Ownership, write_managers};
+use crate::fake_tools::{HARNESS_LIBRARY, script, write_executable};
 
-/// A hermetic, human-shaped machine for one test.
-///
-///   <root>/home   the scanned home (also `$HOME`)
-///   <root>/store  `CHIVE_CONFIG_DIR`
-///   <root>/bin    fake package managers, prepended to `PATH`
-///   <root>/owners ownership fixtures read by the fakes
-///   <root>/calls.log  recordings of every fake-manager invocation
-pub struct Env {
-    pub root: PathBuf,
-    pub home: PathBuf,
-    pub store: PathBuf,
-    pub bin: PathBuf,
-    pub owners: PathBuf,
-    pub calls: PathBuf,
-}
+/// The real programs a scratch machine may run.
+const REAL_TOOLS: &[&str] = &[
+    "git", "sh", "ln", "cp", "cat", "mkdir", "dirname", "awk", "rm", "true", "false",
+];
 
-/// Git determinism, per child rather than process-globally (issue #58).
-///
-/// These were set once through `std::env::set_var` behind a `Once`, with a SAFETY
-/// comment claiming no other thread raced the env. The claim was false: `Once`
-/// serialises writers, it does not exclude readers, and other test files spawn
-/// subprocesses from threads that never construct an `Env`. Worse, the vars were
-/// never passed to the child, so git determinism depended on which test happened
-/// to run first. Both are fixed by putting them on every child.
+/// Git determinism, on every child rather than process-globally: other tests
+/// spawn from other threads, and a process-wide `set_var` races them.
 pub const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "chive-tests"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
     ("GIT_COMMITTER_NAME", "chive-tests"),
     ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
-    // Deaf to the host's `~/.gitconfig`: a signed-commit or absent-identity host
-    // would otherwise fail these.
     ("GIT_CONFIG_GLOBAL", "absent-chive-gitconfig"),
     ("GIT_CONFIG_SYSTEM", "absent-chive-gitconfig"),
 ];
 
+/// The machine lives in the system's temporary directory, not under `target/`:
+/// that is inside chive's own repository, and a scan there would find every
+/// scratch file "inside a git work tree". It is removed when the `Env` goes.
+///
+///   <root>/home        the scanned home (also `$HOME`)
+///   <root>/store       `CHIVE_CONFIG_DIR`
+///   <root>/bin         fake tools this machine has
+///   <root>/tools       pass-throughs to real programs
+///   <root>/owners      which fake package owns which file
+///   <root>/crates      which fake crate installs which binary
+///   <root>/calls.log   every fake-tool invocation
+pub struct Env {
+    _scratch: tempfile::TempDir,
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub store: PathBuf,
+    pub bin: PathBuf,
+    tools: PathBuf,
+    owners: PathBuf,
+    crates: PathBuf,
+    calls: PathBuf,
+}
+
 impl Env {
-    /// A fresh root under `CARGO_TARGET_TMPDIR`. Removed first, because that
-    /// dir persists across runs and a fixture that only creates carries
-    /// yesterday's state into today's assertion.
+    /// A fresh machine. `name` only labels the directory, for a person reading
+    /// a failure.
     pub fn new(name: &str) -> Env {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("chive-{name}"));
-        let _ = std::fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let store = root.join("store");
-        let bin = root.join("bin");
-        let owners = root.join("owners");
-        let calls = root.join("calls.log");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&owners).unwrap();
-        std::fs::write(&calls, "").unwrap();
-        write_managers(&bin);
-        Env {
+        let scratch = tempfile::Builder::new()
+            .prefix(&format!("chive-{name}-"))
+            .tempdir()
+            .unwrap();
+        // Resolved, so paths a test builds compare equal to paths chive prints.
+        let root = scratch.path().canonicalize().unwrap();
+        let env = Env {
+            _scratch: scratch,
+            home: root.join("home"),
+            store: root.join("store"),
+            bin: root.join("bin"),
+            tools: root.join("tools"),
+            owners: root.join("owners"),
+            crates: root.join("crates"),
+            calls: root.join("calls.log"),
             root,
-            home,
-            store,
-            bin,
-            owners,
-            calls,
+        };
+        std::fs::create_dir_all(&env.home).unwrap();
+        std::fs::create_dir_all(&env.bin).unwrap();
+        std::fs::write(&env.owners, "").unwrap();
+        std::fs::write(&env.calls, "").unwrap();
+        for tool in REAL_TOOLS {
+            let real = find_on_host_path(tool)
+                .unwrap_or_else(|| panic!("the suite needs `{tool}` on PATH"));
+            write_executable(
+                &env.tools,
+                tool,
+                &format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display()),
+            );
         }
+        env
     }
 
-    /// The env a child `chive` must see. `PATH` pits the scratch `bin` first so
-    /// fake managers win over real ones; the real PATH stays so `git`/`sh` run.
-    pub fn envs_for_child(&self) -> Vec<(&'static str, PathBuf)> {
-        let real = std::env::var_os("PATH").unwrap_or_default();
-        let path = path_prefix(&self.bin, &real);
-        vec![
-            ("CHIVE_CONFIG_DIR", self.store.clone()),
-            ("HOME", self.home.clone()),
-            ("USERPROFILE", self.home.clone()),
-            ("PATH", path),
-            ("CHIVE_OWNERSHIP_FILE", self.owners.clone()),
-            ("CHIVE_CALL_LOG", self.calls.clone()),
-        ]
-        .into_iter()
-        .chain(GIT_ENV.iter().map(|(k, v)| (*k, PathBuf::from(v))))
-        .collect()
+    /// A fresh machine that knows the made-up managers, and has these fakes.
+    pub fn with_tools(name: &str, tools: &[&str]) -> Env {
+        let env = Env::new(name);
+        env.library("harness.toml", HARNESS_LIBRARY);
+        for tool in tools {
+            env.install_tool(tool);
+        }
+        env
     }
 
-    /// The real binary, pointed at this scratch machine, ready to run.
+    pub fn install_tool(&self, tool: &str) {
+        let body = script(tool).unwrap_or_else(|| panic!("no fake tool named {tool}"));
+        write_executable(&self.bin, tool, &body);
+    }
+
+    /// Take a real program away from this machine.
+    pub fn remove_tool(&self, tool: &str) {
+        std::fs::remove_file(self.tools.join(tool)).unwrap();
+    }
+
+    /// A library file in this machine's store.
+    pub fn library(&self, file: &str, rows: &str) {
+        let dir = self.store.join("library");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), rows).unwrap();
+    }
+
+    pub fn config(&self, text: &str) {
+        std::fs::create_dir_all(&self.store).unwrap();
+        std::fs::write(self.store.join("config.toml"), text).unwrap();
+    }
+
     pub fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_chive"));
-        c.current_dir(&self.root).stdin(Stdio::null());
-        for (k, v) in self.envs_for_child() {
+        c.current_dir(&self.root).stdin(Stdio::null()).env_clear();
+        let path = format!("{}:{}", self.bin.display(), self.tools.display());
+        c.env("PATH", path)
+            .env("HOME", &self.home)
+            .env("CHIVE_CONFIG_DIR", &self.store)
+            .env("CHIVE_FAKE_OWNERS", &self.owners)
+            .env("CHIVE_FAKE_CRATES", &self.crates)
+            .env("CHIVE_FAKE_LOG", &self.calls);
+        for (k, v) in GIT_ENV {
             c.env(k, v);
         }
         c
     }
 
-    /// Run chive, return (stdout+stderr, exit code).
+    /// Run chive; returns (stdout + stderr, exit code).
     pub fn run(&self, args: &[&str]) -> (String, i32) {
         let out = self.cmd().args(args).output().expect("chive should run");
         let text = format!(
@@ -123,7 +153,7 @@ impl Env {
         (text, out.status.code().unwrap_or(-1))
     }
 
-    /// Run and assert success (exit 0).
+    /// Run chive and require exit 0.
     pub fn ok(&self, args: &[&str]) -> String {
         let (out, code) = self.run(args);
         assert!(
@@ -134,18 +164,98 @@ impl Env {
         out
     }
 
-    /// The `chive status` line for `rel`.
-    pub fn status_line(&self, rel: &str) -> String {
-        let (out, _) = self.run(&["status"]);
-        out.lines()
-            .find(|l| l.contains(rel))
-            .unwrap_or_else(|| panic!("no status line for `{rel}` in:\n{out}"))
-            .to_string()
+    /// Run chive and require this exit code.
+    pub fn exits(&self, code: i32, args: &[&str]) -> String {
+        let (out, got) = self.run(args);
+        assert!(
+            got == code,
+            "`chive {}` exited {got}, not {code}:\n{out}",
+            args.join(" ")
+        );
+        out
     }
 
-    // ---- tree builders -------------------------------------------------
+    pub fn scan(&self) -> String {
+        self.ok(&["scan", self.home.to_str().unwrap()])
+    }
 
-    /// Write a file into the scanned home, creating parents. Returns its path.
+    /// `chive restore --from <archive> --root <this home> <extra...>`.
+    ///
+    /// The root is named because every scratch machine shares one filesystem:
+    /// the machine an archive came from is still on disk, so chive would find
+    /// the archive's own root and restore into that.
+    pub fn restore_from(&self, archive: &str, extra: &[&str]) -> (String, i32) {
+        let mut args = vec![
+            "restore",
+            "--from",
+            archive,
+            "--root",
+            self.home.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        self.run(&args)
+    }
+
+    /// [`Env::restore_from`], requiring this exit code.
+    pub fn restore_exits(&self, code: i32, archive: &str, extra: &[&str]) -> String {
+        let (out, got) = self.restore_from(archive, extra);
+        assert!(
+            got == code,
+            "`chive restore --from {archive} {}` exited {got}, not {code}:\n{out}",
+            extra.join(" ")
+        );
+        out
+    }
+
+    // ---- the catalog, read as the file it is ------------------------------
+
+    pub fn catalog_file(&self) -> PathBuf {
+        self.store.join("catalog.toml")
+    }
+
+    pub fn catalog_text(&self) -> String {
+        std::fs::read_to_string(self.catalog_file()).expect("a catalog has been written")
+    }
+
+    pub fn catalog(&self) -> toml::Value {
+        toml::from_str(&self.catalog_text()).expect("the catalog is TOML")
+    }
+
+    /// The `[[files]]` row for `rel`, if the catalog has one.
+    pub fn find_entry(&self, rel: &str) -> Option<Entry> {
+        self.catalog()
+            .get("files")
+            .and_then(|f| f.as_array())
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r.get("path").and_then(|p| p.as_str()) == Some(rel))
+            })
+            .cloned()
+            .map(Entry)
+    }
+
+    pub fn entry(&self, rel: &str) -> Entry {
+        self.find_entry(rel)
+            .unwrap_or_else(|| panic!("no catalog entry for {rel:?} in:\n{}", self.catalog_text()))
+    }
+
+    /// Every catalog path in `state`.
+    pub fn paths_in(&self, state: &str) -> Vec<String> {
+        self.catalog()
+            .get("files")
+            .and_then(|f| f.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some(state))
+                    .filter_map(|r| r.get("path").and_then(|p| p.as_str()))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    // ---- building the machine ---------------------------------------------
+
     pub fn put(&self, rel: &str, body: &str) -> PathBuf {
         let p = self.home.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -153,115 +263,175 @@ impl Env {
         p
     }
 
-    /// A real git repo at `home/<rel>`, with the given files committed.
-    pub fn git_repo(&self, rel: &str, _files: &[&str]) -> PathBuf {
-        let repo = self.home.join(rel);
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            let mut c = Command::new("git");
-            c.current_dir(&repo).args(args);
-            for (k, v) in GIT_ENV {
-                c.env(k, v);
-            }
-            let o = c
-                .output()
-                .unwrap_or_else(|e| panic!("git {args:?} failed: {e}"));
-            assert!(
-                o.status.success(),
-                "git {args:?} failed:\n{}",
-                String::from_utf8_lossy(&o.stderr)
-            );
-        };
-        git(&["init", "-q", "."]);
-        git(&["add", "-A"]);
-        git(&[
-            "-c",
-            "user.name=x",
-            "-c",
-            "user.email=y@z",
-            "commit",
-            "-q",
-            "-m",
-            "seed",
-        ]);
-        repo
+    pub fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.home.join(rel))
+            .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"))
     }
 
-    /// A symlink at `home/<link_rel>` pointing at `target_abs`.
-    pub fn symlink(&self, link_rel: &str, target_abs: &Path) -> PathBuf {
+    /// Whether something occupies `home/<rel>`, a dangling link included.
+    pub fn has(&self, rel: &str) -> bool {
+        std::fs::symlink_metadata(self.home.join(rel)).is_ok()
+    }
+
+    #[cfg(unix)]
+    pub fn symlink(&self, link_rel: &str, target: &Path) -> PathBuf {
         let link = self.home.join(link_rel);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target_abs, &link).unwrap();
-        #[cfg(not(unix))]
-        std::fs::write(&link, "").unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
         link
     }
 
-    /// Declare that `pkg` owns `home/<rel>` under fake manager `m`.
-    pub fn own(&self, m: &str, rel: &str, pkg: &str) {
-        let path = self.put(rel, "");
-        self.own_at(m, &path, pkg);
+    /// Commit everything under `home/<rel>` as a real git repository.
+    pub fn git_repo(&self, rel: &str) -> PathBuf {
+        let repo = self.home.join(rel);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "."]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "seed"]);
+        repo
     }
 
-    /// Declare ownership of an arbitrary path (e.g. a symlink that already
-    /// exists, which `own` cannot create because it writes a file).
-    pub fn own_at(&self, m: &str, path: &Path, pkg: &str) {
-        let mut o = self.read_ownership();
-        o.add(m, pkg, path.to_string_lossy().as_ref());
-        o.write_to(&self.owners);
+    /// "The network": a directory that is no machine's home, where a published
+    /// repository or a declaration lives.
+    pub fn network(&self) -> PathBuf {
+        let net = self.root.join("network");
+        std::fs::create_dir_all(&net).unwrap();
+        net
     }
 
-    /// Read back the current ownership fixtures (merging all managers).
-    pub fn read_ownership(&self) -> Ownership {
-        let mut o = Ownership::default();
-        if let Ok(dir) = std::fs::read_dir(&self.owners) {
-            for e in dir.flatten() {
-                let m = e.file_name().to_string_lossy().into_owned();
-                if let Ok(body) = std::fs::read_to_string(e.path()) {
-                    for line in body.lines() {
-                        if let Some((pkg, path)) = line.split_once(' ') {
-                            o.add(&m, pkg, path);
-                        }
-                    }
-                }
-            }
-        }
-        o
+    /// Publish `home/<rel>` to a bare repository on the network and make that
+    /// its origin. Returns the URL.
+    pub fn publish(&self, rel: &str) -> String {
+        let network = &self.network();
+        let repo = self.home.join(rel);
+        let name = if rel.is_empty() { "home" } else { rel };
+        let bare = network.join(format!("{}.git", name.replace('/', "-")));
+        git(
+            network,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                repo.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let url = format!("file://{}", bare.display());
+        git(&repo, &["remote", "add", "origin", &url]);
+        url
     }
 
-    /// How many times fake managers were asked `--version` — chive's `exists`
-    /// probe, which is what the per-file package-detection perf bug exercises.
-    pub fn version_probe_count(&self) -> usize {
-        let body = std::fs::read_to_string(&self.calls).unwrap_or_default();
-        body.lines().filter(|l| l.contains("--version")).count()
+    /// Say that fake package `pkg` owns `home/<rel>`, without creating it.
+    pub fn owns(&self, pkg: &str, rel: &str) {
+        append(&self.owners, &format!("{pkg} {rel}\n"));
     }
 
-    /// Total fake-manager invocations in the call log.
-    pub fn call_count(&self) -> usize {
-        let body = std::fs::read_to_string(&self.calls).unwrap_or_default();
-        body.lines().count()
+    /// Say that fake crate `krate` installs `~/.cargo/bin/<bin>`.
+    pub fn crate_bin(&self, krate: &str, bin: &str) {
+        append(&self.crates, &format!("{krate} {bin}\n"));
     }
 
-    /// Ownership probes specifically: every fake-manager call that was *not* a
-    /// `--version` availability check.
-    ///
-    /// The #20 regression test only counted `--version`, which is why the
-    /// ownership probe could double per file (issue #50) with the suite green.
-    pub fn ownership_probe_count(&self) -> usize {
-        let body = std::fs::read_to_string(&self.calls).unwrap_or_default();
-        body.lines().filter(|l| !l.contains("--version")).count()
+    /// Every fake-tool invocation so far, one per line.
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn forget_calls(&self) {
+        std::fs::write(&self.calls, "").unwrap();
     }
 }
 
-/// Join a scratch dir onto the head of a real PATH, `:`-separated (Unix).
-fn path_prefix(bin: &Path, real_path: &std::ffi::OsStr) -> PathBuf {
-    let mut parts = vec![bin.to_path_buf()];
-    parts.push(PathBuf::from(real_path));
-    let joined = parts
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(":");
-    PathBuf::from(joined)
+/// One `[[files]]` row of a catalog.
+pub struct Entry(toml::Value);
+
+impl Entry {
+    fn text(&self, key: &str) -> String {
+        self.0
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    pub fn state(&self) -> String {
+        self.text("state")
+    }
+
+    pub fn decided_by(&self) -> String {
+        self.text("decided_by")
+    }
+
+    /// The recipe name, or "" when the entry has none.
+    pub fn recipe(&self) -> String {
+        self.text("recipe")
+    }
+
+    pub fn category(&self) -> String {
+        self.text("category")
+    }
+
+    pub fn present(&self) -> bool {
+        self.0
+            .get("present")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// A recipe argument, or "" when it is not given.
+    pub fn arg(&self, name: &str) -> String {
+        self.table("args", name)
+    }
+
+    /// Why `recipe` declined this file, or "" when it was not asked.
+    pub fn declined(&self, recipe: &str) -> String {
+        self.table("declined", recipe)
+    }
+
+    fn table(&self, table: &str, key: &str) -> String {
+        self.0
+            .get(table)
+            .and_then(|t| t.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+pub fn git(dir: &Path, args: &[&str]) {
+    let git = find_on_host_path("git").expect("the suite needs git");
+    let mut c = Command::new(git);
+    c.current_dir(dir).args(args);
+    for (k, v) in GIT_ENV {
+        c.env(k, v);
+    }
+    let out = c
+        .output()
+        .unwrap_or_else(|e| panic!("git {args:?} did not start: {e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn append(file: &Path, line: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+}
+
+fn find_on_host_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
 }

@@ -1,18 +1,12 @@
-//! Verdict rules: the owner's own policy, evaluated by a sandboxed script.
+//! The owner's rules: policy about backup states, as sandboxed scripts.
 //!
-//! `temporary` used to do one job — make `clean` useful on day one by
-//! auto-classifying thousands of files chive would otherwise have to ask about.
-//! Removing it with the rest of the four-status model would leave the owner no
-//! way to say "`.apk` files are disposable" except writing thousands of catalog
-//! entries by hand, so the capability moved here: the owner states the rule
-//! instead of chive guessing it (D21).
+//! A rule is a claim the owner makes about their own machine ("`.apk` files are
+//! not needed"), stated once instead of marked file by file. chive never guesses
+//! such a thing from a filename.
 //!
-//! Rhai rather than Python because chive ships a musl-static binary that its
-//! Alpine and Void integration targets depend on, and embedded Python needs
-//! glibc's `libpython`. Rhai is also sandboxed — no filesystem, no process
-//! spawning — which matters while issue #14 (chive fabricating shell from
-//! untrusted data) is open. Rules are a decision surface, not an execution one.
-
+//! Rhai, because chive ships a musl-static binary and embedded Python needs
+//! glibc's `libpython`. The engine is given no filesystem and no processes:
+//! rules decide, they do not run anything.
 use std::path::Path;
 
 use rhai::{Dynamic, Engine, Scope};
@@ -40,7 +34,7 @@ const MAX_ARRAY_ITEMS: usize = 100_000;
 const MAX_MAP_ITEMS: usize = 100_000;
 
 use crate::error::{Error, Result};
-use crate::model::Verdict;
+use crate::model::State;
 
 /// One configured rule.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -49,7 +43,7 @@ pub struct Rule {
     /// A label for `status` output and error messages. Not evaluated.
     #[serde(default)]
     pub name: String,
-    /// The script body. Returns a verdict string, or `()` for no opinion.
+    /// The script body. Returns a state name, or `()` for no opinion.
     pub script: String,
 }
 
@@ -74,6 +68,8 @@ pub struct Facts {
     pub extension: String,
     pub is_symlink: bool,
     pub link_resolves: bool,
+    /// Offered to scripts as `package_name`: `package` is a reserved word in
+    /// Rhai, so a rule naming it does not compile.
     pub package: String,
 }
 
@@ -90,7 +86,7 @@ pub struct Rules {
 impl Rules {
     /// Compile every rule once. A script that does not compile is a config error
     /// reported at startup, not a per-file failure discovered halfway through a
-    /// scan — a rule that silently stops matching would quietly change verdicts.
+    /// scan — a rule that silently stops matching would quietly change states.
     pub fn compile(rules: &[Rule]) -> Result<Rules> {
         let mut engine = Engine::new();
         // Operations bound *time*; the three below bound *space*. Both are
@@ -118,7 +114,7 @@ impl Rules {
 
     /// The first rule with an opinion wins, so rule order in the config is the
     /// precedence the owner wrote.
-    pub fn evaluate<'r>(&'r self, facts: &Facts) -> Result<Option<(Verdict, &'r str)>> {
+    pub fn evaluate<'r>(&'r self, facts: &Facts) -> Result<Option<(State, &'r str)>> {
         if self.scripts.is_empty() {
             return Ok(None);
         }
@@ -128,14 +124,14 @@ impl Rules {
         scope.push("extension", facts.extension.clone());
         scope.push("is_symlink", facts.is_symlink);
         scope.push("link_resolves", facts.link_resolves);
-        scope.push("package", facts.package.clone());
+        scope.push("package_name", facts.package.clone());
 
         for (label, ast) in &self.scripts {
             let out: Dynamic = self
                 .engine
                 .eval_ast_with_scope(&mut scope, ast)
                 .map_err(|e| Error::Config(format!("{label}: {e}")))?;
-            if let Some(v) = as_verdict(&out)? {
+            if let Some(v) = as_state(&out)? {
                 return Ok(Some((v, label)));
             }
         }
@@ -145,22 +141,21 @@ impl Rules {
 
 /// Interpret a script's return value.
 ///
-/// A unit (`()`) means "no opinion" and moves to the next rule. A verdict string
-/// claims the path. Anything else is an error rather than a shrug: a rule that
-/// returns the wrong thing would otherwise pass silently and quietly change
-/// every verdict in the catalog.
-fn as_verdict(value: &Dynamic) -> Result<Option<Verdict>> {
+/// A unit (`()`) means "no opinion" and moves to the next rule. A state name
+/// claims the path. Anything else is an error: a rule returning the wrong thing
+/// would otherwise pass silently and change what every later file becomes.
+fn as_state(value: &Dynamic) -> Result<Option<State>> {
     if value.is_unit() {
         return Ok(None);
     }
     let rendered = value.clone().into_string().unwrap_or_default();
     match rendered.as_str() {
-        "restorable" => Ok(Some(Verdict::Restorable)),
-        "unknown" => Ok(Some(Verdict::Unknown)),
-        "disposable" => Ok(Some(Verdict::Disposable)),
+        "backed-up" => Ok(Some(State::BackedUp)),
+        "needs-backup" => Ok(Some(State::NeedsBackup)),
+        "not-needed" => Ok(Some(State::NotNeeded)),
         other => Err(Error::Config(format!(
-            "rule returned {other:?}; expected \"restorable\", \"unknown\", \
-             \"disposable\", or () for no opinion"
+            "rule returned {other:?}; expected \"backed-up\", \"needs-backup\", \
+             \"not-needed\", or () for no opinion"
         ))),
     }
 }
@@ -179,7 +174,7 @@ pub fn facts_for(abs: &Path, rel: &str, size: i64, package: Option<&str>) -> Fac
             .unwrap_or_default()
             .to_ascii_lowercase(),
         is_symlink,
-        link_resolves: crate::provenance::dead::link_resolves_for_rule(abs),
+        link_resolves: crate::probe::dead::link_resolves_for_rule(abs),
         package: package.unwrap_or_default().to_string(),
     }
 }
@@ -210,29 +205,29 @@ mod rules_tests {
     }
 
     #[test]
-    fn a_matching_rule_assigns_its_verdict() {
-        let r = rules(&[r#"if path.ends_with(".apk") { "disposable" } else { () }"#]);
+    fn a_matching_rule_assigns_its_state() {
+        let r = rules(&[r#"if path.ends_with(".apk") { "not-needed" } else { () }"#]);
         assert_eq!(
             r.evaluate(&facts("pkg.apk")).unwrap().unwrap().0,
-            Verdict::Disposable
+            State::NotNeeded
         );
     }
 
     #[test]
     fn a_rule_that_has_no_opinion_returns_nothing() {
-        let r = rules(&[r#"if path.ends_with(".apk") { "disposable" } else { () }"#]);
+        let r = rules(&[r#"if path.ends_with(".apk") { "not-needed" } else { () }"#]);
         assert_eq!(r.evaluate(&facts("notes.md")).unwrap(), None);
     }
 
     #[test]
     fn the_first_rule_with_an_opinion_wins() {
         let r = rules(&[
-            r#"if path.ends_with(".apk") { "disposable" } else { () }"#,
-            r#""unknown""#,
+            r#"if path.ends_with(".apk") { "not-needed" } else { () }"#,
+            r#""needs-backup""#,
         ]);
         assert_eq!(
             r.evaluate(&facts("pkg.apk")).unwrap().unwrap().0,
-            Verdict::Disposable,
+            State::NotNeeded,
             "an earlier match must not be overridden by a later catch-all"
         );
     }
@@ -245,12 +240,12 @@ mod rules_tests {
     }
 
     #[test]
-    fn rules_can_return_any_of_the_three_verdicts() {
+    fn rules_can_return_any_of_the_three_states() {
         // One rule each, so no earlier match masks a later one.
         for (script, want) in [
-            (r#""restorable""#, Verdict::Restorable),
-            (r#""unknown""#, Verdict::Unknown),
-            (r#""disposable""#, Verdict::Disposable),
+            (r#""backed-up""#, State::BackedUp),
+            (r#""needs-backup""#, State::NeedsBackup),
+            (r#""not-needed""#, State::NotNeeded),
         ] {
             let r = rules(&[script]);
             assert_eq!(
@@ -263,21 +258,38 @@ mod rules_tests {
 
     #[test]
     fn a_rule_sees_facts_a_filename_cannot_express() {
-        let r = rules(&[r#"if is_symlink && !link_resolves { "disposable" } else { () }"#]);
+        let r = rules(&[r#"if is_symlink && !link_resolves { "not-needed" } else { () }"#]);
         let mut f = facts("link");
         f.is_symlink = true;
         f.link_resolves = false;
         assert_eq!(
             r.evaluate(&f).unwrap().unwrap().0,
-            Verdict::Disposable,
+            State::NotNeeded,
             "a rule may act on link resolution, which the old heuristic could not"
+        );
+    }
+
+    #[test]
+    fn a_rule_can_ask_which_package_owns_the_file() {
+        let r = rules(&[r#"if package_name == "games" { "not-needed" } else { () }"#]);
+        let mut f = facts("usr/bin/x");
+        f.package = "games".into();
+        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, State::NotNeeded);
+        assert_eq!(r.evaluate(&facts("usr/bin/y")).unwrap(), None);
+        let reserved = Rules::compile(&[Rule {
+            name: String::new(),
+            script: r#"if package == "games" { "not-needed" } else { () }"#.into(),
+        }]);
+        assert!(
+            reserved.is_err(),
+            "`package` is Rhai's own word; if this compiles, the fact can take that name"
         );
     }
 
     #[test]
     fn a_script_that_does_not_compile_is_refused_at_load() {
         // Failing here rather than per file keeps a typo from silently changing
-        // verdicts halfway through a scan.
+        // states halfway through a scan.
         let bad = vec![Rule {
             name: "typo".into(),
             script: "if { ".into(),
@@ -341,7 +353,7 @@ mod rules_tests {
             r#"
             let a = [];
             for i in 0..1000000 { a.push(i); }
-            "disposable"
+            "not-needed"
         "#,
         );
     }
@@ -350,10 +362,10 @@ mod rules_tests {
     fn an_ordinary_rule_is_nowhere_near_any_bound() {
         // Guards the other direction: a bound set so tight that real rules trip it
         // is a bound nobody will trust.
-        let r = rules(&[r#"if path.ends_with(".apk") && size > 0 { "disposable" } else { () }"#]);
+        let r = rules(&[r#"if path.ends_with(".apk") && size > 0 { "not-needed" } else { () }"#]);
         let mut f = facts("pkg.apk");
         f.size = 1024;
-        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, Verdict::Disposable);
+        assert_eq!(r.evaluate(&f).unwrap().unwrap().0, State::NotNeeded);
     }
 
     #[test]

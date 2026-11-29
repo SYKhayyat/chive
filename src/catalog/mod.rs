@@ -1,60 +1,60 @@
 pub mod toml;
 
-use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
-use crate::act::{self, Act, ActLog};
 use crate::config::RootScope;
 use crate::error::{Error, Result};
+use crate::mark::{self, Mark, MarkLog};
 use crate::model::FileEntry;
 
-/// The containment rule every catalog path must satisfy. A path is relative to
-/// the scan root, `/`-separated, and names nothing outside the root: no `..`,
-/// no `.` segments, no empty segments, no absolute form, no drive prefix, no
-/// backslash (a backslash is a legal filename character on Unix, but it is how
-/// a Windows-authored catalog would smuggle a second separator past a `join`).
+/// Why `path` cannot be joined onto a root without leaving it, or `None`.
 ///
-/// `Catalog` only ever holds validated paths, so `restore` and `clean` can
-/// join a path onto a root without re-proving containment each time. This is
-/// the boundary behind issue #17: a catalog is a file a stranger may hand you,
-/// and `root.join("..")` is how it would write outside everything chive owns.
-pub fn validate_path(path: &str) -> Result<()> {
-    let refuse = |why: &str| {
-        Err(Error::Catalog(format!(
-            "entry path {path:?} escapes the scan root: {why}"
-        )))
-    };
+/// A path is relative, `/`-separated, and names nothing outside the directory
+/// it is joined to: no `..`, no `.` segments, no empty segments, no absolute
+/// form, no drive prefix, no NUL, and no backslash (a legal filename character
+/// on Unix, but how a Windows-authored catalog would smuggle a second separator
+/// past a `join`).
+pub fn escape_reason(path: &str) -> Option<&'static str> {
     if path.is_empty() {
-        return refuse("paths are non-empty");
+        return Some("paths are non-empty");
     }
     if path.contains('\\') {
-        return refuse("catalog paths are /-separated");
+        return Some("catalog paths are /-separated");
     }
     if path.contains('\0') {
-        return refuse("paths never contain NUL");
+        return Some("paths never contain NUL");
     }
-    // Textual segment rule: `.` and `..` are refused even where `Path`
-    // normalization would quietly swallow them.
     for seg in path.split('/') {
         match seg {
-            "" => return refuse("segments are non-empty (no `//`)"),
-            "." => return refuse("no `.` segments"),
-            ".." => return refuse("`..` cannot be joined safely"),
+            "" => return Some("segments are non-empty (no `//`)"),
+            "." => return Some("no `.` segments"),
+            ".." => return Some("`..` cannot be joined safely"),
             _ => {}
         }
     }
     let first = path.split('/').next().unwrap_or("");
     let bytes = first.as_bytes();
-    let drive_prefix = bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic();
-    if drive_prefix {
-        return refuse("no drive-letter prefixes");
+    if bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return Some("no drive-letter prefixes");
     }
-    for c in std::path::Path::new(path).components() {
-        if !matches!(c, Component::Normal(_)) {
-            return refuse("paths are relative to the scan root");
-        }
+    if Path::new(path)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Some("paths are relative to the scan root");
     }
-    Ok(())
+    None
+}
+
+/// The containment rule every catalog path must satisfy. `Catalog` only ever
+/// holds validated paths, so an invalid one cannot exist in memory.
+pub fn validate_path(path: &str) -> Result<()> {
+    match escape_reason(path) {
+        Some(why) => Err(Error::Catalog(format!(
+            "entry path {path:?} escapes the scan root: {why}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The root a catalog claims, checked for the properties that make it usable as
@@ -131,13 +131,34 @@ pub fn root_in_scope(root: &str, scope: RootScope) -> Result<Option<String>> {
 pub fn resolve_under(root: &Path, rel: &str) -> Result<std::path::PathBuf> {
     validate_path(rel)?;
     let joined = root.join(rel);
-    // A path whose *parent* escapes is already caught by `validate_path`. What
-    // is left is a symlink somewhere along the way, so canonicalise the deepest
-    // existing ancestor and re-append the rest: the file itself may not exist
-    // yet (a restore creates it), but its parent must be real.
+    // Only the directories leading to the entry are followed. The entry itself
+    // is the thing a restore creates or a clean removes, so a link there is
+    // acted on as a link, never through it.
+    let out = match (joined.parent(), joined.file_name()) {
+        (Some(parent), Some(name)) => real_path(parent).join(name),
+        _ => real_path(&joined),
+    };
+    let root_real = real_path(root);
+    if !out.starts_with(&root_real) {
+        return Err(Error::Refused(format!(
+            "{rel:?} resolves to {}, which is outside the root {}",
+            out.display(),
+            root_real.display()
+        )));
+    }
+    Ok(out)
+}
+
+/// `path` with every symlink in its existing part resolved.
+///
+/// The deepest existing ancestor is canonicalised and the rest re-appended: the
+/// file itself may not exist yet (a restore creates it), and neither may the
+/// root. Both sides of a containment check must go through this, or a root
+/// below a symlinked directory (`/tmp` on macOS) is "outside" itself.
+pub fn real_path(path: &Path) -> std::path::PathBuf {
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut probe = joined.as_path();
-    let base = loop {
+    let mut probe = path;
+    let mut out = loop {
         match probe.canonicalize() {
             Ok(real) => break real,
             Err(_) => match (probe.file_name(), probe.parent()) {
@@ -149,19 +170,10 @@ pub fn resolve_under(root: &Path, rel: &str) -> Result<std::path::PathBuf> {
             },
         }
     };
-    let mut out = base;
     for name in tail.iter().rev() {
         out.push(name);
     }
-    let root_real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if !out.starts_with(&root_real) {
-        return Err(Error::Refused(format!(
-            "{rel:?} resolves to {}, which is outside the root {}",
-            out.display(),
-            root_real.display()
-        )));
-    }
-    Ok(out)
+    out
 }
 
 /// Resolve `.` and `..` in a path *textually`, leaving a leading `/` and any
@@ -204,85 +216,72 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// A catalog: metadata, every recorded path, and the owner act log.
+/// A catalog: metadata, every recorded path, and the owner's marks.
 ///
-/// The present state of a machine, addressed by path relative to the scan root
-/// so the same catalog describes any machine whose home lives at a different
-/// absolute path.
-///
-/// The act log travels *inside* the catalog (D20). It is what makes an owner's
-/// decision durable — the scanner reads it rather than overwriting it — and
-/// what makes it portable, since the catalog is the file a new machine imports.
+/// Paths are relative to the scan root, so the same catalog describes a machine
+/// whose home sits at a different absolute path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
     /// The absolute scan root on the machine that produced this catalog.
     pub root: String,
-    /// The scan's canonical timestamp (ISO 8601 UTC).
     pub scanned_at: String,
-    /// The hostname that produced the catalog.
     pub host: String,
-    /// Entries kept sorted by `path` and addressed via [`Catalog::by_path`].
+    /// Sorted by `path`.
     files: Vec<FileEntry>,
-    acts: ActLog,
+    marks: MarkLog,
 }
 
 impl Catalog {
-    /// Every path is validated here, so a `Catalog` in memory never holds a
-    /// path that could address a file outside the scan root. The same rule
-    /// applies to the act log: a hand-edited catalog may name any path it likes,
-    /// and a `teach` act naming one would otherwise smuggle it into a recipe.
+    /// Every path — entries and marks alike — is validated here, so a `Catalog`
+    /// in memory never addresses a file outside the scan root.
     pub fn new(
         root: String,
         scanned_at: String,
         host: String,
         files: Vec<FileEntry>,
-        acts: ActLog,
+        marks: MarkLog,
     ) -> Result<Self> {
         validate_root(&root)?;
         for e in &files {
             validate_path(&e.path)?;
         }
-        for a in acts.acts() {
-            validate_path(&a.path)?;
+        for m in marks.marks() {
+            validate_path(&m.path)?;
+            m.check()?;
         }
-        act::check_unique_seqs(acts.acts())?;
+        mark::check_unique_seqs(marks.marks())?;
         let mut files = files;
         files.sort_by(|a, b| a.path.cmp(&b.path));
+        if let Some(pair) = files.windows(2).find(|w| w[0].path == w[1].path) {
+            return Err(Error::Catalog(format!(
+                "two entries share the path {:?}",
+                pair[0].path
+            )));
+        }
         Ok(Catalog {
             root,
             scanned_at,
             host,
             files,
-            acts,
+            marks,
         })
     }
 
-    /// The owner act log. Read by the scanner, appended to by the verbs.
-    pub fn acts(&self) -> &ActLog {
-        &self.acts
+    pub fn marks(&self) -> &MarkLog {
+        &self.marks
     }
 
-    /// Resolve a catalog path to an absolute path under the root, refusing
-    /// anything that does not land there.
-    ///
-    /// The join is *fallible on purpose*. The previous shape -- `root.join(rel)`
-    /// filtered by a lexical `starts_with` -- failed open in two ways: it could
-    /// not notice that `root` itself was untrusted, and a string prefix says
-    /// nothing about a symlink under the root, which every later filesystem call
-    /// follows (issue #48). Canonicalising the parent and re-checking is what
-    /// makes the answer about the filesystem rather than about the spelling.
     pub fn resolve(&self, rel: &str) -> Result<std::path::PathBuf> {
         resolve_under(Path::new(&self.root), rel)
     }
 
-    /// Record an owner act, stamping it with the next sequence number.
-    ///
-    /// Validates the path here for the same reason the constructor does: an act
-    /// is as much a path a `restore` or `clean` will act on as an entry is, and
-    /// a verb must not be able to write one the next load would refuse (#17).
-    pub fn record(&mut self, act: Act) -> Result<Act> {
-        validate_path(&act.path)?;
-        Ok(self.acts.append(act))
+    /// Record an owner mark, stamping it with the next sequence number. The
+    /// same checks as the constructor apply, so a verb cannot write a mark the
+    /// next load would refuse.
+    pub fn record(&mut self, mark: Mark) -> Result<Mark> {
+        validate_path(&mark.path)?;
+        mark.check()?;
+        Ok(self.marks.append(mark))
     }
 
     pub fn files(&self) -> &[FileEntry] {
@@ -290,15 +289,12 @@ impl Catalog {
     }
 
     pub fn by_path(&self, path: &str) -> Option<&FileEntry> {
-        // Binary search over the sorted entries.
         self.files
             .binary_search_by(|e| e.path.as_str().cmp(path))
             .ok()
             .map(|i| &self.files[i])
     }
 
-    /// Replace one entry by path, keeping sorted order. The same containment
-    /// rule as the constructor applies; an invalid path is refused.
     pub fn upsert(&mut self, entry: FileEntry) -> Result<()> {
         validate_path(&entry.path)?;
         match self.files.binary_search_by(|e| e.path.cmp(&entry.path)) {
@@ -308,17 +304,35 @@ impl Catalog {
         Ok(())
     }
 
-    /// Index of every path, efficient for bulk lookups.
-    pub fn index(&self) -> BTreeMap<&str, &FileEntry> {
-        self.files.iter().map(|e| (e.path.as_str(), e)).collect()
+    pub fn remove(&mut self, path: &str) {
+        if let Ok(i) = self.files.binary_search_by(|e| e.path.as_str().cmp(path)) {
+            self.files.remove(i);
+        }
+    }
+
+    /// The same catalog without the entries for `paths`. The marks stay: they
+    /// are the record of what the owner said, not of what is on disk.
+    pub fn without(&self, paths: &std::collections::HashSet<&str>) -> Catalog {
+        Catalog {
+            root: self.root.clone(),
+            scanned_at: self.scanned_at.clone(),
+            host: self.host.clone(),
+            files: self
+                .files
+                .iter()
+                .filter(|e| !paths.contains(e.path.as_str()))
+                .cloned()
+                .collect(),
+            marks: self.marks.clone(),
+        }
     }
 }
 
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
-    use crate::act::ActLog;
-    use crate::model::{Category, Origin, Source, Verdict};
+    use crate::mark::MarkKind;
+    use crate::model::{Category, DecidedBy, Decision, RecipeCall, Seen, State};
 
     fn cat(root: &str, files: Vec<FileEntry>) -> Result<Catalog> {
         Catalog::new(
@@ -326,12 +340,22 @@ mod catalog_tests {
             "t".into(),
             "h".into(),
             files,
-            ActLog::default(),
+            MarkLog::default(),
         )
     }
 
     fn entry(path: &str) -> FileEntry {
-        FileEntry::new_unknown(path.into(), Some(Category::Document), 1, None)
+        FileEntry {
+            path: path.into(),
+            decision: Decision::hole(),
+            decided_by: DecidedBy::Chive,
+            category: Some(Category::Document),
+            seen: Seen {
+                present: true,
+                size: 1,
+                modified: None,
+            },
+        }
     }
 
     #[test]
@@ -345,27 +369,21 @@ mod catalog_tests {
     }
 
     #[test]
-    fn constructor_sorts_by_path() {
+    fn constructor_sorts_by_path_and_refuses_a_duplicate() {
         let c = cat("/r", vec![entry("zeta"), entry("alpha")]).unwrap();
         let paths: Vec<_> = c.files().iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["alpha", "zeta"]);
+        assert!(cat("/r", vec![entry("a"), entry("a")]).is_err());
     }
 
     #[test]
-    fn reinserting_existing_path_updates_in_place() {
+    fn reinserting_an_existing_path_updates_in_place() {
         let mut c = cat("/r", vec![entry("a")]).unwrap();
-        let upgraded = FileEntry::new_restorable(
-            "a".into(),
-            None,
-            "git checkout -- A".into(),
-            Source::Verified,
-            Origin::Chive,
-            3,
-            None,
-        );
+        let mut upgraded = entry("a");
+        upgraded.decision = Decision::BackedUp(RecipeCall::new("relink", [("target", "/x")]));
         c.upsert(upgraded).unwrap();
         assert_eq!(c.files().len(), 1);
-        assert_eq!(c.by_path("a").unwrap().verdict, Verdict::Restorable);
+        assert_eq!(c.by_path("a").unwrap().state(), State::BackedUp);
     }
 
     #[test]
@@ -410,109 +428,106 @@ mod catalog_tests {
     fn upsert_validates_like_the_constructor() {
         let mut c = cat("/r", vec![]).unwrap();
         assert!(c.upsert(entry("../evil")).is_err());
-        assert!(c.files().is_empty(), "a refused entry is never stored");
+        assert!(c.files().is_empty());
     }
 
     #[test]
-    fn an_escaping_act_path_is_refused_like_any_entry_path() {
-        // A hand-edited act log is as much untrusted input as an entry list: a
-        // `teach` naming `../escape` would smuggle the path into a recipe.
-        let acts = ActLog::new(vec![Act::dispose(0, "../escape")], 1);
-        assert!(Catalog::new("/r".into(), "t".into(), "h".into(), vec![], acts).is_err());
+    fn an_escaping_mark_path_is_refused_like_any_entry_path() {
+        let marks = MarkLog::new(vec![Mark::plain("../escape", MarkKind::NotNeeded)], 1);
+        assert!(Catalog::new("/r".into(), "t".into(), "h".into(), vec![], marks).is_err());
     }
 
     #[test]
-    fn the_act_log_travels_with_the_catalog() {
-        let acts = ActLog::new(vec![Act::dispose(0, "a")], 1);
-        let c = Catalog::new("/r".into(), "t".into(), "h".into(), vec![], acts).unwrap();
-        assert_eq!(
-            c.acts().latest("a").unwrap().kind,
-            crate::act::ActKind::Dispose
-        );
+    fn a_malformed_mark_is_refused_at_construction() {
+        let marks = MarkLog::new(vec![Mark::plain("a", MarkKind::BackedUp)], 1);
+        assert!(Catalog::new("/r".into(), "t".into(), "h".into(), vec![], marks).is_err());
     }
 
     #[test]
-    fn record_appends_and_stamps_a_sequence_number() {
+    fn record_appends_stamps_and_refuses_an_escaping_path() {
         let mut c = cat("/r", vec![]).unwrap();
-        let recorded = c.record(Act::teach(0, "a", "echo a")).unwrap();
+        let recorded = c.record(Mark::plain("a", MarkKind::NotNeeded)).unwrap();
         assert_eq!(recorded.seq, 0);
-        assert_eq!(c.acts().len(), 1);
-        assert_eq!(c.acts().next_seq(), 1);
+        assert_eq!(c.marks().next_seq(), 1);
+        assert!(
+            c.record(Mark::plain("../escape", MarkKind::NotNeeded))
+                .is_err()
+        );
+        assert_eq!(c.marks().len(), 1, "a refused mark is never stored");
+    }
+
+    #[test]
+    fn removing_entries_keeps_the_marks() {
+        let mut c = cat("/r", vec![entry("a"), entry("b")]).unwrap();
+        c.record(Mark::plain("a", MarkKind::NotNeeded)).unwrap();
+        let gone: std::collections::HashSet<&str> = ["a"].into_iter().collect();
+        let next = c.without(&gone);
+        assert!(next.by_path("a").is_none());
+        assert!(next.by_path("b").is_some());
+        assert_eq!(next.marks().len(), 1);
     }
 
     #[test]
     fn a_root_that_is_empty_relative_or_slash_is_refused() {
-        // D25's unconditional half: no setting can make `/` an acceptable root,
-        // because it would make every absolute path "inside" the root.
         for bad in ["", "   ", ".", "relative/path", "/"] {
             assert!(validate_root(bad).is_err(), "{bad:?} must be refused");
         }
-    }
-
-    #[test]
-    fn an_ordinary_absolute_root_is_accepted() {
         assert!(validate_root("/home/u").is_ok());
-        assert!(validate_root("/").is_err());
         assert!(validate_root("/etc").is_ok());
     }
 
     #[test]
-    fn a_root_outside_home_is_refused_by_default_and_allowed_on_request() {
+    fn a_root_outside_home_is_refused_under_home_only_and_named_under_warn() {
         let home = home_dir().expect("a home dir");
         let base = tempfile::tempdir().unwrap();
         let outside = base.path().join("elsewhere").to_string_lossy().to_string();
         assert!(root_in_scope(&outside, RootScope::HomeOnly).is_err());
-        // A `..` spelling must not buy a pass: `/home/u/../etc` starts with
-        // `/home/u` lexically, which is the check that let #47 through.
+        // `/home/u/../etc` starts with `/home/u` as a spelling.
         let dotted = format!("{}/../etc", home.display());
-        assert!(
-            root_in_scope(&dotted, RootScope::HomeOnly).is_err(),
-            "`..` must not buy a pass, even though the path does not exist here"
-        );
-        assert!(
-            root_in_scope(&home.to_string_lossy(), RootScope::HomeOnly).is_ok(),
-            "the home itself is in scope"
-        );
-        assert!(root_in_scope(&outside, RootScope::Warn).is_ok());
-        assert!(root_in_scope(&outside, RootScope::Any).is_ok());
+        assert!(root_in_scope(&dotted, RootScope::HomeOnly).is_err());
+        assert!(root_in_scope(&home.to_string_lossy(), RootScope::HomeOnly).is_ok());
+        assert!(root_in_scope(&outside, RootScope::Warn).unwrap().is_some());
+        assert_eq!(root_in_scope(&outside, RootScope::Any).unwrap(), None);
         let inside = home.join("Documents").to_string_lossy().to_string();
-        assert!(root_in_scope(&inside, RootScope::HomeOnly).is_ok());
-        assert_eq!(
-            root_in_scope(&inside, RootScope::Warn).unwrap(),
-            None,
-            "a root inside home needs no announcement"
-        );
+        assert_eq!(root_in_scope(&inside, RootScope::Warn).unwrap(), None);
     }
 
     #[test]
+    #[cfg(unix)]
     fn resolve_refuses_a_path_that_escapes_through_a_symlink() {
-        // Issue #48: `starts_with` is a spelling check and cannot see a symlink.
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("root");
         let outside = base.path().join("outside");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("victim.txt"), "x").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
 
         let c = cat(root.to_str().unwrap(), vec![]).unwrap();
-        let escaped = c.resolve("link/victim.txt");
-        #[cfg(unix)]
-        assert!(
-            escaped.is_err(),
-            "a symlinked directory must not carry a path out of the root"
-        );
+        assert!(c.resolve("link/victim.txt").is_err());
+        assert!(c.resolve("link/not-yet-there.txt").is_err());
         assert!(c.resolve("inside.txt").is_ok());
+        // The link itself is an entry of the root, whatever it points at.
+        assert_eq!(
+            c.resolve("link").unwrap(),
+            root.canonicalize().unwrap().join("link")
+        );
     }
 
     #[test]
-    fn record_refuses_an_escaping_path() {
-        let mut c = cat("/r", vec![]).unwrap();
-        assert!(c.record(Act::teach(0, "../escape", "echo x")).is_err());
+    #[cfg(unix)]
+    fn a_root_that_does_not_exist_yet_below_a_symlinked_directory_contains_its_own_paths() {
+        // `/tmp` on macOS is a link to `/private/tmp`: a restore into a root
+        // that is still to be created there must not find every path "outside".
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(base.path().join("real"), base.path().join("alias")).unwrap();
+        let root = base.path().join("alias/new-home");
+        let got = resolve_under(&root, "conf/zshrc").unwrap();
         assert!(
-            c.acts().is_empty(),
-            "a refused act is never stored, exactly like a refused entry"
+            got.ends_with("real/new-home/conf/zshrc"),
+            "{}",
+            got.display()
         );
     }
 }

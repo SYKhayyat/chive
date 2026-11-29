@@ -4,8 +4,8 @@
 # Each distro image carries a real native package manager, installs a known
 # package into it (warming the ownership DB), copies in the *released chive
 # binary* and a fixture tree, and lets chive scan that tree as a human would.
-# This is where the adapters in `src/provenance/backends.toml` are tested: the
-# real `dpkg -S` / `pacman -Qo` / `rpm -qf` / `apk info -W` / `xbps-query -o`
+# This is where the `[[manager]]` rows in `src/library/builtin.toml` are tested:
+# the real `dpkg -S` / `pacman -Qo` / `rpm -qf` / `apk info -W` / `xbps-query -o`
 # output is what chive actually sees, so the probe commands and `name_match`
 # regexes are validated against reality (not a mock or a fixture).
 #

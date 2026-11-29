@@ -2,11 +2,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// A chive runtime error. The variant maps to an [exit code][`exit_code`].
-///
-/// The distinction between kinds matters: a failed shell command is a *result*
-/// the caller may already have captured, while a catalog that cannot be read
-/// is a hard error the whole command must abort for.
+/// A chive runtime error. The variant maps to an exit code.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("I/O error: {0}")]
@@ -21,14 +17,14 @@ pub enum Error {
     #[error("config is invalid: {0}")]
     Config(String),
 
+    #[error("the recipe library is invalid: {0}")]
+    Library(String),
+
     #[error("no catalog found; run `chive scan` first, or `chive import` a catalog")]
     MissingCatalog,
 
     #[error("refused: {0}")]
     Refused(String),
-
-    #[error("command failed with exit code {code}: {command}")]
-    Command { code: i32, command: String },
 }
 
 impl Error {
@@ -41,7 +37,6 @@ impl Error {
         }
     }
 
-    /// Helper to build an invocation-only parse error shorthand.
     pub fn parse(path: PathBuf, detail: impl Into<String>) -> Self {
         Error::Parse {
             path,

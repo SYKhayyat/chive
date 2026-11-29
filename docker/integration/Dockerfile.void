@@ -4,4 +4,4 @@ RUN xbps-install --yes -Sy ca-certificates && \
 COPY run-in-container.sh /run.sh
 COPY chive /usr/local/bin/chive
 RUN chmod +x /run.sh /usr/local/bin/chive
-ENTRYPOINT ["/bin/sh","/run.sh","xbps","sudo xbps-install -S jq"]
+ENTRYPOINT ["/bin/sh","/run.sh","xbps"]

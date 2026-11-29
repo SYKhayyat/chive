@@ -1,24 +1,14 @@
 //! Where chive keeps its state, and which file is which.
 //!
-//! The config directory is meant to be a git repo (the versionable part). The
-//! layout follows `docs/spec/target-state.md`:
-//!
 //! ```text
 //! <config-dir>/
-//! ├── config.toml     # ignore list, verdict rules, policies
-//! ├── catalog.toml    # the catalog: entries + the owner act log (versionable)
-//! └── adapters/       # user package-manager adapters (data rows)
+//! ├── config.toml      # ignore list, declarations, rules, policies
+//! ├── catalog.toml     # the catalog: entries + the owner's marks
+//! ├── library/*.toml   # the owner's own recipe and manager rows
+//! └── declarations/    # checkouts of declarations named by git URL
 //! ```
 
 use std::path::{Path, PathBuf};
-
-/// Resolution order: `--config-dir` (CLI) wins; else `$CHIVE_CONFIG_DIR`;
-/// else the platform default (`~/.config/chive`).
-pub enum Source {
-    Cli(PathBuf),
-    Env,
-    Default,
-}
 
 /// The resolved set of paths chive will read and write.
 #[derive(Debug, Clone)]
@@ -27,7 +17,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Resolve the store from an explicit CLI path if given.
+    /// `--config-dir` wins; else `$CHIVE_CONFIG_DIR`; else `~/.config/chive`.
     pub fn resolve(cli_dir: Option<PathBuf>) -> Self {
         let dir = match cli_dir {
             Some(d) => d,
@@ -53,6 +43,16 @@ impl Store {
         self.dir.join("catalog.toml")
     }
 
+    /// The owner's own library rows, read after the built-in set.
+    pub fn library_dir(&self) -> PathBuf {
+        self.dir.join("library")
+    }
+
+    /// Where a declaration named by git URL is checked out.
+    pub fn declarations_dir(&self) -> PathBuf {
+        self.dir.join("declarations")
+    }
+
     /// Create the directory if it does not exist.
     pub fn ensure(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)
@@ -70,8 +70,6 @@ fn default_config_dir() -> PathBuf {
     }
     Path::new(".").join(".chive")
 }
-
-pub const CONFIG_FILE: &str = "config.toml";
 
 #[cfg(test)]
 mod store_tests {
@@ -100,13 +98,5 @@ mod store_tests {
         assert!(!s.dir.exists());
         s.ensure().unwrap();
         assert!(s.dir.exists());
-    }
-
-    #[test]
-    fn env_var_overrides_default() {
-        // Simulate by resolving with an explicit CLI that shadows env.
-        let via_env = Store::resolve(None);
-        // Without HOME guarantees we just assert it returns something sensible.
-        assert!(!via_env.dir.as_os_str().is_empty());
     }
 }

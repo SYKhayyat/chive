@@ -1,59 +1,56 @@
-//! The TOML catalog — the versionable artifact.
+//! The catalog file: TOML, and the only store.
 //!
-//! The TOML file is the source of truth (decision D9); SQLite is a derived
-//! index rebuilt from it. Serde stays out of the public model: these DTO types
-//! mirror the schema in `docs/spec/target-state.md` exactly, and
-//! [`from_catalog`]/[`to_catalog`] are the only boundary the model crosses,
-//! keeping the trim of optional fields in one place.
-//!
-//! The act log lives here rather than in a sidecar file, because the catalog is
-//! what travels to a new machine: a judgement kept elsewhere would stay behind
-//! with the old machine (D20).
+//! Serde stays out of the model. The row types here mirror the schema in
+//! `docs/spec/target-state.md`, and unknown keys are refused: a catalog from an
+//! older model must fail to load rather than be half-read.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::act::{Act, ActLog};
 use crate::catalog::Catalog;
 use crate::error::{Error, Result};
-use crate::model::{Category, FileEntry, Origin, Source, Verdict};
+use crate::mark::{Mark, MarkLog};
+use crate::model::{Category, DecidedBy, Decision, FileEntry, RecipeCall, Seen, State};
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TomlCatalog {
     meta: TomlMeta,
-    #[serde(default)]
+    // An empty list is left out rather than written as `marks = []`: the owner
+    // adds a mark by appending a `[[marks]]` table, and that cannot follow a
+    // key of the same name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<TomlFile>,
-    #[serde(default)]
-    acts: Vec<Act>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marks: Vec<Mark>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TomlMeta {
     root: String,
     scanned_at: String,
     host: String,
-    /// The next owner-act sequence number. Written so a hand-edited catalog can
-    /// append an act without inventing a number that already exists.
     #[serde(default)]
     next_seq: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TomlFile {
     path: String,
-    verdict: Verdict,
+    state: State,
+    decided_by: DecidedBy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    args: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    declined: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     category: Option<Category>,
-    #[serde(
-        rename = "restore_method",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    restore_method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<Source>,
-    verdict_source: Origin,
     #[serde(default = "default_present")]
     present: bool,
     size: i64,
@@ -61,74 +58,93 @@ struct TomlFile {
     modified: Option<String>,
 }
 
-/// A file entry always describes a path the scan walked, so an absent `present`
-/// key in a hand-written catalog means "present".
 fn default_present() -> bool {
     true
 }
 
 impl TomlFile {
     fn from_entry(e: &FileEntry) -> Self {
+        let (recipe, args, declined) = match &e.decision {
+            Decision::BackedUp(call) => (
+                Some(call.recipe.clone()),
+                call.args.clone(),
+                BTreeMap::new(),
+            ),
+            Decision::NeedsBackup { declined } => (None, BTreeMap::new(), declined.clone()),
+            Decision::NotNeeded => (None, BTreeMap::new(), BTreeMap::new()),
+        };
         TomlFile {
             path: e.path.clone(),
-            verdict: e.verdict,
+            state: e.state(),
+            decided_by: e.decided_by,
+            recipe,
+            args,
+            declined,
             category: e.category,
-            restore_method: e.restore_method.clone(),
-            source: e.source,
-            verdict_source: e.verdict_source,
-            present: e.present,
-            size: e.size,
-            modified: e.modified.clone(),
+            present: e.seen.present,
+            size: e.seen.size,
+            modified: e.seen.modified.clone(),
         }
     }
 
-    fn into_entry(self, file_index: usize, catalog: &Path) -> Result<FileEntry> {
-        let at = format!("{}: files[{file_index}]", catalog.display());
-        let name = self.path.clone();
-        let valid = self.size >= 0 && self.verdict_is_consistent(&self.verdict);
-        let entry = FileEntry {
-            path: self.path,
-            verdict: self.verdict,
-            category: self.category,
-            restore_method: self.restore_method,
-            source: self.source,
-            verdict_source: self.verdict_source,
-            present: self.present,
-            size: self.size,
-            modified: self.modified,
+    fn into_entry(self, index: usize, catalog: &Path) -> Result<FileEntry> {
+        let refuse = |why: &str| {
+            Err(Error::Catalog(format!(
+                "entry {:?} ({}: files[{index}]) {why}",
+                self.path,
+                catalog.display()
+            )))
         };
-        if !valid {
-            return Err(Error::Catalog(format!(
-                "entry {name:?} ({at}) has an invalid size or verdict/recipe combination"
-            )));
+        if self.size < 0 {
+            return refuse("has a negative size");
         }
-        Ok(entry)
-    }
-
-    /// A `restorable` entry must carry a recipe; anything else must not, because
-    /// a verdict that says "cannot rebuild this" beside a recipe is a
-    /// contradiction the archive would then have to resolve silently.
-    fn verdict_is_consistent(&self, verdict: &Verdict) -> bool {
-        match verdict {
-            Verdict::Restorable => self.restore_method.is_some(),
-            Verdict::Unknown | Verdict::Disposable => self.restore_method.is_none(),
-        }
+        let decision = match (self.state, self.recipe.clone()) {
+            (State::BackedUp, Some(recipe)) if !recipe.is_empty() => {
+                if !self.declined.is_empty() {
+                    return refuse("is backed up and also lists recipes that declined it");
+                }
+                Decision::BackedUp(RecipeCall {
+                    recipe,
+                    args: self.args.clone(),
+                })
+            }
+            (State::BackedUp, _) => return refuse("is `backed-up` but names no recipe"),
+            (_, Some(_)) => return refuse("names a recipe but is not `backed-up`"),
+            (_, None) if !self.args.is_empty() => {
+                return refuse("carries recipe arguments but names no recipe");
+            }
+            (State::NeedsBackup, None) => Decision::NeedsBackup {
+                declined: self.declined.clone(),
+            },
+            (State::NotNeeded, None) if !self.declined.is_empty() => {
+                return refuse("is `not-needed` and also lists recipes that declined it");
+            }
+            (State::NotNeeded, None) => Decision::NotNeeded,
+        };
+        Ok(FileEntry {
+            path: self.path,
+            decision,
+            decided_by: self.decided_by,
+            category: self.category,
+            seen: Seen {
+                present: self.present,
+                size: self.size,
+                modified: self.modified,
+            },
+        })
     }
 }
 
-/// Read a catalog from a TOML file on disk.
 pub fn read(path: &Path) -> Result<Catalog> {
     let text = std::fs::read_to_string(path).map_err(Error::Io)?;
     from_str(&text, path)
 }
 
-/// Write a catalog to a TOML file, atomically.
 pub fn write(catalog: &Catalog, path: &Path) -> Result<()> {
-    let toml = to_catalog_string(catalog);
-    atomic_write(path, toml.as_bytes())
+    atomic_write(path, to_catalog_string(catalog).as_bytes())
 }
 
-/// Parse catalog text. A path is attached only for error reporting.
+/// Parse catalog text. `path` is only for error messages.
 pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
     let doc: TomlCatalog =
         toml::from_str(text).map_err(|e| Error::parse(path.to_path_buf(), e.to_string()))?;
@@ -143,21 +159,20 @@ pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
         doc.meta.scanned_at,
         doc.meta.host,
         files,
-        ActLog::new(doc.acts, doc.meta.next_seq),
+        MarkLog::new(doc.marks, doc.meta.next_seq),
     )
 }
 
-/// Serialize a catalog to TOML text.
 pub fn to_catalog_string(catalog: &Catalog) -> String {
     let doc = TomlCatalog {
         meta: TomlMeta {
             root: catalog.root.clone(),
             scanned_at: catalog.scanned_at.clone(),
             host: catalog.host.clone(),
-            next_seq: catalog.acts().next_seq(),
+            next_seq: catalog.marks().next_seq(),
         },
         files: catalog.files().iter().map(TomlFile::from_entry).collect(),
-        acts: catalog.acts().acts().to_vec(),
+        marks: catalog.marks().marks().to_vec(),
     };
     toml::to_string(&doc).expect("catalog must serialize")
 }
@@ -178,173 +193,169 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod toml_tests {
     use super::*;
+    use crate::mark::MarkKind;
+
+    fn seen(size: i64) -> Seen {
+        Seen {
+            present: true,
+            size,
+            modified: Some("2026-08-15T10:00:00Z".into()),
+        }
+    }
 
     fn sample_catalog() -> Catalog {
-        let e = FileEntry::new_restorable(
-            "conf/init.el".into(),
-            Some(Category::Config),
-            "git -C ~/dotfiles checkout HEAD -- conf/init.el".into(),
-            Source::Verified,
-            Origin::Chive,
-            2048,
-            Some("2026-08-15T10:00:00Z".into()),
-        );
-        let u =
-            FileEntry::new_unknown("Pictures/photo.nef".into(), Some(Category::Image), 25, None);
-        let mut acts = ActLog::default();
-        acts.append(Act::dispose(0, "Documents/notes.pdf"));
+        let backed = FileEntry {
+            path: "dotfiles/init.el".into(),
+            decision: Decision::BackedUp(RecipeCall::new(
+                "checkout-repo",
+                [("repo", "dotfiles"), ("file", "init.el")],
+            )),
+            decided_by: DecidedBy::Chive,
+            category: Some(Category::Code),
+            seen: seen(2048),
+        };
+        let hole = FileEntry {
+            path: "Pictures/photo.nef".into(),
+            decision: Decision::NeedsBackup {
+                declined: [("relink".to_string(), "not a symbolic link".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+            decided_by: DecidedBy::Chive,
+            category: Some(Category::Image),
+            seen: seen(25),
+        };
+        let mut marks = MarkLog::default();
+        marks.append(Mark::plain("Documents/notes.pdf", MarkKind::NotNeeded));
+        marks.append(Mark::backed_up(
+            "conf/zshrc",
+            RecipeCall::new("run-command", [("command", "cp ~/d/zshrc '{dest}'")]),
+        ));
         Catalog::new(
             "/home/user".into(),
             "2026-09-04T12:00:00Z".into(),
             "desktop".into(),
-            vec![e, u],
-            acts,
+            vec![backed, hole],
+            marks,
         )
         .unwrap()
     }
 
     #[test]
-    fn round_trips_metadata_files_and_acts() {
+    fn round_trips_metadata_files_and_marks() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("catalog.toml");
         let c = sample_catalog();
         write(&c, &p).unwrap();
         let back = read(&p).unwrap();
-        assert_eq!(back, c, "the act log must survive the round trip");
-        assert_eq!(back.acts().len(), 1);
-        assert_eq!(back.acts().next_seq(), 1);
+        assert_eq!(back, c);
+        assert_eq!(back.marks().len(), 2);
+        assert_eq!(back.marks().next_seq(), 2);
     }
 
     #[test]
-    fn serialized_shape_matches_docs_vocabulary() {
+    fn the_file_stores_a_recipe_name_and_arguments_and_no_command() {
         let text = to_catalog_string(&sample_catalog());
-        assert!(text.contains("root = \"/home/user\""));
-        assert!(text.contains("verdict = \"restorable\""));
-        assert!(text.contains("verdict = \"unknown\""));
-        assert!(text.contains("source = \"verified\""));
-        assert!(text.contains("verdict_source = \"chive\""));
-        assert!(text.contains("restore_method ="));
-        assert!(text.contains("category = \"config\""));
-        assert!(text.contains("[[files]]"));
-        assert!(text.contains("[[acts]]"));
-        assert!(text.contains("kind = \"dispose\""));
+        assert!(text.contains("state = \"backed-up\""), "{text}");
+        assert!(text.contains("recipe = \"checkout-repo\""), "{text}");
+        assert!(text.contains("repo = \"dotfiles\""), "{text}");
+        assert!(text.contains("state = \"needs-backup\""), "{text}");
+        assert!(text.contains("relink = \"not a symbolic link\""), "{text}");
+        assert!(text.contains("decided_by = \"chive\""), "{text}");
+        assert!(text.contains("[[marks]]"), "{text}");
+        assert!(text.contains("mark = \"not-needed\""), "{text}");
+        assert!(!text.contains("git -C"), "no rendered command:\n{text}");
+    }
+
+    fn with_file(body: &str) -> String {
+        format!("[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\n[[files]]\n{body}")
     }
 
     #[test]
-    fn an_unknown_entry_leaves_the_recipe_absent() {
-        let text = to_catalog_string(&sample_catalog());
-        assert_eq!(text.matches("restore_method =").count(), 1);
-    }
-
-    #[test]
-    fn rejects_a_restorable_entry_without_a_method() {
-        let text = r#"
-[meta]
-root = "/x"
-scanned_at = "t"
-host = "h"
-[[files]]
-path = "a"
-verdict = "restorable"
-verdict_source = "owner"
-size = 0
-"#;
-        assert!(from_str(text, Path::new("t.toml")).is_err());
-    }
-
-    #[test]
-    fn rejects_a_recipe_beside_a_verdict_that_says_it_cannot_be_rebuilt() {
-        let text = r#"
-[meta]
-root = "/x"
-scanned_at = "t"
-host = "h"
-[[files]]
-path = "a"
-verdict = "disposable"
-verdict_source = "owner"
-restore_method = "echo hi"
-size = 0
-"#;
-        assert!(from_str(text, Path::new("t.toml")).is_err());
-    }
-
-    #[test]
-    fn refuses_the_retired_status_spellings() {
-        // No legacy reader: an old-format catalog is an error, not a guess.
-        for gone in ["temporary", "orphaned", "not-restorable"] {
-            let text = format!(
-                "[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\n\
-                 [[files]]\npath = \"a\"\nstatus = \"{gone}\"\nsize = 0\n"
-            );
-            assert!(
-                from_str(&text, Path::new("t.toml")).is_err(),
-                "{gone} must not parse"
-            );
+    fn a_state_and_what_it_carries_must_agree() {
+        let base = "path = \"a\"\ndecided_by = \"owner\"\nsize = 0\n";
+        for (bad, why) in [
+            ("state = \"backed-up\"\n", "backed up with no recipe"),
+            (
+                "state = \"not-needed\"\nrecipe = \"relink\"\n",
+                "a recipe beside not-needed",
+            ),
+            (
+                "state = \"needs-backup\"\nrecipe = \"relink\"\n",
+                "a recipe beside a hole",
+            ),
+            (
+                "state = \"needs-backup\"\nargs = { a = \"b\" }\n",
+                "arguments with no recipe",
+            ),
+            (
+                "state = \"not-needed\"\ndeclined = { relink = \"x\" }\n",
+                "declines beside not-needed",
+            ),
+        ] {
+            let text = with_file(&format!("{base}{bad}"));
+            assert!(from_str(&text, Path::new("t.toml")).is_err(), "{why}");
         }
     }
 
     #[test]
-    fn a_hand_edited_act_is_as_valid_as_a_written_one() {
-        // The catalog is the interface, not a dump (D20).
+    fn a_catalog_from_the_retired_model_is_refused_not_reinterpreted() {
+        let verdicts = with_file(
+            "path = \"a\"\nverdict = \"restorable\"\nverdict_source = \"owner\"\n\
+             restore_method = \"echo hi\"\nsize = 0\n",
+        );
+        assert!(from_str(&verdicts, Path::new("t.toml")).is_err());
+        let acts = "[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\n\
+                    [[acts]]\nseq = 1\npath = \"a\"\nkind = \"dispose\"\n";
+        assert!(from_str(acts, Path::new("t.toml")).is_err());
+    }
+
+    #[test]
+    fn a_hand_written_mark_is_as_valid_as_a_verbs() {
         let text = r#"
 [meta]
 root = "/x"
 scanned_at = "t"
 host = "h"
 next_seq = 2
-[[files]]
-path = "a"
-verdict = "disposable"
-verdict_source = "owner"
-size = 0
-[[acts]]
-seq = 1
-path = "a"
-kind = "dispose"
-"#;
-        let c = from_str(text, Path::new("t.toml")).unwrap();
-        assert_eq!(
-            c.acts().latest("a").unwrap().kind,
-            crate::act::ActKind::Dispose
-        );
-        assert_eq!(c.acts().next_seq(), 2);
-    }
 
-    #[test]
-    fn a_teach_act_carries_its_recipe() {
-        // Issue #45: the recipe lives in the act, so it reaches a new machine
-        // through export with no join against a sidecar file.
-        let text = r#"
-[meta]
-root = "/x"
-scanned_at = "t"
-host = "h"
-[[acts]]
+[[marks]]
 seq = 1
 path = "future/x"
-kind = "teach"
-method = "echo built > '{dest}'"
+mark = "backed-up"
+recipe = "run-command"
+args = { command = "echo built > '{dest}'" }
 "#;
         let c = from_str(text, Path::new("t.toml")).unwrap();
+        let mark = c.marks().latest("future/x").unwrap();
+        assert_eq!(mark.mark, MarkKind::BackedUp);
         assert_eq!(
-            c.acts().active_recipes().get("future/x").copied(),
-            Some("echo built > '{dest}'")
+            mark.call().unwrap().args["command"],
+            "echo built > '{dest}'"
         );
+        assert_eq!(c.marks().next_seq(), 2);
     }
 
     #[test]
-    fn an_escaping_act_path_is_refused_like_any_entry_path() {
-        let text = r#"
-[meta]
-root = "/x"
-scanned_at = "t"
-host = "h"
-[[acts]]
-seq = 1
-path = "../escape"
-kind = "dispose"
-"#;
+    fn a_mark_can_be_appended_by_hand_to_a_catalog_that_has_none() {
+        let c = Catalog::new(
+            "/x".into(),
+            "t".into(),
+            "h".into(),
+            vec![],
+            MarkLog::default(),
+        )
+        .unwrap();
+        let mut text = to_catalog_string(&c);
+        text.push_str("\n[[marks]]\nseq = 0\npath = \"a\"\nmark = \"not-needed\"\n");
+        let back = from_str(&text, Path::new("t.toml")).unwrap();
+        assert_eq!(back.marks().len(), 1);
+    }
+
+    #[test]
+    fn an_escaping_mark_path_is_refused_like_any_entry_path() {
+        let text = "[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\n\
+                    [[marks]]\nseq = 1\npath = \"../escape\"\nmark = \"not-needed\"\n";
         assert!(from_str(text, Path::new("t.toml")).is_err());
     }
 }

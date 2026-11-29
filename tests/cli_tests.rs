@@ -1,485 +1,219 @@
-//! End-to-end CLI tests: run the real binary against an isolated tree and store.
-//!
-//! Each test builds its own scratch tree and config dir, so no test depends on
-//! the host machine's actual packages, home contents, or prior runs.
+//! The command line itself: settings, moving a catalog between files, cleaning,
+//! and how misuse is answered.
 
-use std::path::PathBuf;
-
-use assert_cmd::Command;
-use tempfile::TempDir;
-
-/// A scratch environment: a config store plus a tree to scan.
-struct Env {
-    _store: TempDir,
-    tree: TempDir,
-    conf: PathBuf,
-}
-
-impl Env {
-    fn new() -> Env {
-        let store = tempfile::tempdir().unwrap();
-        let tree_d = tempfile::tempdir().unwrap();
-        let conf = store.path().to_path_buf();
-        Env {
-            _store: store,
-            tree: tree_d,
-            conf,
-        }
-    }
-
-    fn chive(&self) -> Command {
-        let mut c = Command::cargo_bin("chive").expect("binary built");
-        c.env("CHIVE_CONFIG_DIR", &self.conf);
-        c
-    }
-
-    fn put(&self, rel: &str, contents: &str) {
-        let p = self.tree.path().join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, contents).unwrap();
-    }
-}
+use crate::harness::Env;
 
 #[test]
-fn scan_then_status_and_stats() {
-    let env = Env::new();
-    env.put("notes.md", "hello");
-    env.put("scratch~", "tmp");
-
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-
-    let status = env.chive().arg("status").assert().success();
-    let out = status.get_output().stdout.clone();
-    let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("notes.md"), "status lists notes.md:\n{s}");
-    assert!(
-        s.contains("unknown"),
-        "an unexplained file is a hole (D19): notes.md has no provenance\n{s}"
-    );
-    assert!(
-        s.contains("unknown"),
-        "and a name the retired heuristic guessed about is a hole too: scratch~\n{s}"
-    );
-
-    let stats = env.chive().arg("stats").assert().success();
-    let so = String::from_utf8_lossy(&stats.get_output().stdout);
-    assert!(
-        so.contains("Catalog: 2 files"),
-        "stats counts the catalog:\n{so}"
-    );
-}
-
-#[test]
-fn scan_respects_ignore_and_teach_overrules() {
-    let env = Env::new();
-    env.put("node_modules/junk.js", "x");
-    env.put("conf.ini", "port=1");
-
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-
-    let status = env.chive().arg("status").assert().success();
-    let s = String::from_utf8_lossy(&status.get_output().stdout);
-    assert!(!s.contains("junk.js"), "node_modules is ignored:\n{s}");
-    assert!(s.contains("conf.ini"));
-
-    // Teach an unexplained file; it becomes restorable and owner-decided.
-    env.chive()
-        .args(["teach", "conf.ini"])
-        .args(["--method", "cp ~/seed/conf.ini '{dest}'"])
-        .assert()
-        .success();
-    let status = env.chive().arg("status").assert().success();
-    let s = String::from_utf8_lossy(&status.get_output().stdout);
-    assert!(
-        s.contains("restorable") && s.contains("owner"),
-        "taught recipe is an owner-decided restorable:\n{s}"
-    );
-}
-
-#[test]
-fn holes_leads_with_what_cannot_be_rebuilt() {
-    // D23: the loop the product exists to support had no verb.
-    let env = Env::new();
-    env.put("small.nef", "a");
-    env.put("big.nef", &"x".repeat(4096));
-    env.put("notes.md", &"y".repeat(2048));
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    env.chive()
-        .args(["teach", "notes.md"])
-        .args(["--method", "echo x > '{dest}'"])
-        .assert()
-        .success();
-
-    let out = env.chive().args(["holes"]).assert().success();
-    let s = String::from_utf8_lossy(&out.get_output().stdout);
-    assert!(s.contains("2 holes"), "holes counted:\n{s}");
-    assert!(s.contains("big.nef"), "the big hole is listed:\n{s}");
-    assert!(
-        !s.contains("notes.md"),
-        "a restorable path is not a hole:\n{s}"
-    );
-    let big = s.find("big.nef").unwrap();
-    let small = s.find("small.nef").unwrap();
-    assert!(big < small, "largest hole first:\n{s}");
-}
-
-#[test]
-fn dispose_makes_a_path_cleanable_and_it_survives_reload() {
-    let env = Env::new();
-    env.put("photo.nef", "bytes");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-
-    env.chive()
-        .args(["dispose", "photo.nef"])
-        .assert()
-        .success();
-
-    let status = env.chive().arg("status").assert().success();
-    let s = String::from_utf8_lossy(&status.get_output().stdout);
-    assert!(
-        s.contains("disposable") && s.contains("owner"),
-        "the disposal persisted and is owner-owned:\n{s}"
-    );
-}
-
-#[test]
-fn clean_dry_run_and_force() {
-    let env = Env::new();
-    // Restorable file must survive clean; a temporary file must not.
-    env.put("keep.md", "keep");
-    env.put("trash~", "remove me");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    env.chive()
-        .args(["teach", "keep.md"])
-        .args(["--method", "echo X > '{dest}'"])
-        .assert()
-        .success();
-
-    let dry = env.chive().args(["clean", "--dry-run"]).assert().success();
-    let s = String::from_utf8_lossy(&dry.get_output().stdout);
-    assert!(
-        s.contains("Would remove 0"),
-        "nothing is cleanable until something says so (D19):\n{s}"
-    );
-
-    // so the owner must say so
-    env.chive().args(["dispose", "trash~"]).assert().success();
-    let dry = env.chive().args(["clean", "--dry-run"]).assert().success();
-    let s = String::from_utf8_lossy(&dry.get_output().stdout);
-    assert!(
-        s.contains("trash~"),
-        "dry-run lists the disposed file:\n{s}"
-    );
-    assert!(
-        !s.contains("keep.md"),
-        "dry-run must not list the restorable file"
-    );
-
-    env.chive().args(["clean", "--force"]).assert().success();
-    assert!(
-        !env.tree.path().join("trash~").exists(),
-        "the disposed file was removed"
-    );
-    assert!(
-        env.tree.path().join("keep.md").exists(),
-        "restorable survived clean"
-    );
-}
-
-#[test]
-fn export_import_round_trip_across_stores() {
-    let env_a = Env::new();
-    env_a.put("a.md", "x");
-    env_a
-        .chive()
-        .arg("scan")
-        .arg(env_a.tree.path())
-        .assert()
-        .success();
-
-    let exported = tempfile::NamedTempFile::new().unwrap().path().to_path_buf();
-    env_a
-        .chive()
-        .arg("export")
-        .arg("--to")
-        .arg(&exported)
-        .assert()
-        .success();
-
-    // Import into a fresh store.
-    let env_b = Env::new();
-    env_b
-        .chive()
-        .arg("import")
-        .arg("--from")
-        .arg(&exported)
-        .assert()
-        .success();
-    let status = env_b.chive().arg("status").assert().success();
-    let s = String::from_utf8_lossy(&status.get_output().stdout);
-    assert!(s.contains("a.md"), "imported catalog has the file:\n{s}");
-}
-
-#[test]
-fn plan_and_restore_preview_and_rebuild() {
-    let env = Env::new();
-    env.put("notes.md", "x");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-
-    // Give it a recipe so it is restorable.
-    env.chive()
-        .args(["teach", "notes.md"])
-        .args(["--method", "echo 'X' > '{dest}'"])
-        .assert()
-        .success();
-
-    let plan = env
-        .chive()
-        .args(["plan", "restore", "--root"])
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    let s = String::from_utf8_lossy(&plan.get_output().stdout);
-    assert!(
-        s.contains("Plan: 1 file(s)"),
-        "plan previews one file:\n{s}"
-    );
-    assert!(s.contains("notes.md"), "plan mentions the file:\n{s}");
-
-    // Restore refuses because the dest already exists (no clobber).
-    let restore = env
-        .chive()
-        .args(["restore", "--root"])
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    let s = String::from_utf8_lossy(&restore.get_output().stdout);
-    assert!(
-        s.contains("skipped (exists)"),
-        "existing dest is not clobbered:\n{s}"
-    );
-}
-
-#[test]
-fn status_filter_selects_by_verdict() {
-    let env = Env::new();
-    env.put("done.md", "x");
-    env.put("temp~", "y");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    env.chive()
-        .args(["teach", "done.md"])
-        .args(["--method", "echo X > '{dest}'"])
-        .assert()
-        .success();
-
-    let restorable = env
-        .chive()
-        .arg("status")
-        .arg("--restorable")
-        .assert()
-        .success();
-    let s = String::from_utf8_lossy(&restorable.get_output().stdout);
-    assert!(s.contains("done.md"));
-    assert!(!s.contains("temp~"), "--restorable hides holes:\n{s}");
-
-    let unknown = env
-        .chive()
-        .arg("status")
-        .arg("--unknown")
-        .assert()
-        .success();
-    let s = String::from_utf8_lossy(&unknown.get_output().stdout);
-    assert!(s.contains("temp~"), "a hole shows under --unknown:\n{s}");
-}
-
-#[test]
-fn config_show_reports_every_setting_and_its_default() {
-    // The settings have to be discoverable: a policy nobody can find is a policy
-    // nobody can change (the lamdan audit's region-1 finding).
-    let env = Env::new();
-    let out = env.chive().args(["config", "show"]).assert().success();
-    let s = String::from_utf8_lossy(&out.get_output().stdout);
-    for expected in [
-        "policy.restore.overwrite",
-        "Refuse",
-        "backup",
-        "policy.catalog.root_scope",
-        "Warn",
-        "home-only",
-        "ignore:",
-        "rules:",
+fn help_and_version_exit_zero_and_misuse_exits_two() {
+    let env = Env::new("cli_help");
+    let help = env.ok(&["--help"]);
+    for verb in [
+        "scan", "status", "holes", "stats", "mark", "unmark", "restore", "clean", "library",
+        "config", "import", "export",
     ] {
+        assert!(help.contains(verb), "help lists `{verb}`:\n{help}");
+    }
+    for gone in ["teach", "dispose", "withdraw", "plan"] {
         assert!(
-            s.contains(expected),
-            "config show must mention {expected}:\n{s}"
+            !help.lines().any(|l| l.trim_start().starts_with(gone)),
+            "`{gone}` is not a verb any more:\n{help}"
         );
+        env.exits(2, &[gone, "x"]);
     }
-    assert!(
-        s.contains("not written yet"),
-        "with no file, say so rather than implying one was read: {s}"
-    );
+    assert!(env.ok(&["--version"]).starts_with("chive "));
+    env.exits(2, &["no-such-verb"]);
+    env.exits(2, &["mark", "only-a-path"]);
 }
 
 #[test]
-fn config_init_writes_a_template_that_changes_nothing() {
-    let env = Env::new();
-    env.chive().args(["config", "init"]).assert().success();
-
-    let path = env.conf.join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
-    // Every judgement call stays commented out, so writing the file cannot
-    // silently change behaviour -- the reason Shall's template does the same.
-    assert!(text.contains("# overwrite = \"refuse\""));
-    assert!(text.contains("# root_scope = \"warn\""));
-    for setting in ["overwrite", "root_scope"] {
-        let active = text
-            .lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains(setting));
-        assert!(!active, "{setting} must not be set by the template");
+fn every_reading_verb_says_when_there_is_no_catalog() {
+    let env = Env::new("cli_no_catalog");
+    for verb in [
+        vec!["status"],
+        vec!["holes"],
+        vec!["stats"],
+        vec!["restore", "--dry-run"],
+        vec!["clean", "--dry-run"],
+        vec!["export"],
+    ] {
+        let out = env.exits(4, &verb);
+        assert!(out.contains("no catalog found"), "{out}");
     }
-    assert!(
-        text.contains("[[rules]]"),
-        "the template shows the rule form"
-    );
-
-    // and chive still reads its defaults out of it
-    let out = env.chive().args(["config", "show"]).assert().success();
-    let s = String::from_utf8_lossy(&out.get_output().stdout);
-    assert!(s.contains("Refuse") && s.contains("Warn"), "{s}");
 }
 
 #[test]
-fn config_init_refuses_to_clobber_an_existing_file() {
-    let env = Env::new();
-    env.chive().args(["config", "init"]).assert().success();
-    let path = env.conf.join("config.toml");
-    std::fs::write(&path, "# mine\n").unwrap();
+fn config_show_reports_every_setting_at_its_default() {
+    let env = Env::new("cli_config_show");
+    let out = env.ok(&["config", "show"]);
+    assert!(out.contains("not written yet"), "{out}");
+    assert!(out.contains("policy.restore.overwrite = Refuse"), "{out}");
+    assert!(out.contains("policy.catalog.root_scope = Warn"), "{out}");
+    assert!(out.contains("ignore: 10 directories"), "{out}");
+    assert!(out.contains("declarations: none"), "{out}");
+    assert!(out.contains("rules:  none"), "{out}");
 
-    env.chive().args(["config", "init"]).assert().code(3);
+    env.config(
+        "[library]\ndeclarations = [\"/srv/decl\"]\n[policy.restore]\noverwrite = \"backup\"\n\
+         [[rules]]\nname = \"mine\"\nscript = '()'\n",
+    );
+    let out = env.ok(&["--declare", "/srv/extra", "config", "show"]);
+    assert!(out.contains("policy.restore.overwrite = Backup"), "{out}");
+    assert!(out.contains("  - /srv/decl\n  - /srv/extra"), "{out}");
+    assert!(out.contains("  - mine"), "{out}");
+}
+
+#[test]
+fn config_init_writes_a_template_that_changes_nothing_and_never_clobbers() {
+    let env = Env::new("cli_config_init");
+    let before = env.ok(&["config", "show"]);
+    env.ok(&["config", "init"]);
+    let after = env.ok(&["config", "show"]);
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "# mine\n",
-        "a refused init must not touch the file"
+        before.replace(
+            "not written yet — every setting is at its default (`chive config init`)",
+            ""
+        ),
+        after.replace("read from the file above", ""),
+        "an untouched template leaves every setting where it was"
     );
-    env.chive()
-        .args(["config", "init", "--force"])
-        .assert()
-        .success();
-    assert!(
-        std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("chive settings")
-    );
-}
 
-#[test]
-fn missing_catalog_errors_explicitly() {
-    let env = Env::new();
-    env.chive().arg("status").assert().code(4);
-}
-
-#[test]
-fn help_and_version_exit_zero() {
-    let env = Env::new();
-    env.chive().arg("--help").assert().success();
-    env.chive().arg("--version").assert().success();
-}
-
-#[test]
-fn restore_all_is_the_documented_spelling_of_the_default() {
-    // Issue #27: the README documents `chive restore --all`, but the flag did
-    // not exist. It must parse and behave exactly like a bare `restore`.
-    let env = Env::new();
-    env.put("seed/a.txt", "A");
-    env.put("conf/a.txt", "old");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    env.chive()
-        .args(["teach", "conf/a.txt"])
-        .args([
-            "--method",
-            "cp \"$(dirname '{dest}')/../seed/a.txt\" '{dest}'",
-        ])
-        .assert()
-        .success();
-    // remove the dest so restore has work to do
-    std::fs::remove_file(env.tree.path().join("conf/a.txt")).unwrap();
-
-    let restore = env
-        .chive()
-        .args(["restore", "--all", "--root"])
-        .arg(env.tree.path())
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let out = String::from_utf8_lossy(&restore);
-    assert!(
-        out.contains("restored: conf/a.txt"),
-        "--all restored the taught file:\n{out}"
-    );
+    env.config("ignore = [\"mine\"]\n");
+    let out = env.exits(3, &["config", "init"]);
+    assert!(out.contains("will not overwrite your settings"), "{out}");
     assert_eq!(
-        std::fs::read_to_string(env.tree.path().join("conf/a.txt")).unwrap(),
-        "A"
+        std::fs::read_to_string(env.store.join("config.toml")).unwrap(),
+        "ignore = [\"mine\"]\n"
     );
-
-    // --all is mutually exclusive with explicit paths
-    env.chive()
-        .args(["restore", "--all", "conf/a.txt", "--root"])
-        .arg(env.tree.path())
-        .assert()
-        .code(2);
+    env.ok(&["config", "init", "--force"]);
 }
 
 #[test]
-fn plan_restore_all_also_parses() {
-    let env = Env::new();
-    env.put("notes.md", "x");
-    env.chive()
-        .arg("scan")
-        .arg(env.tree.path())
-        .assert()
-        .success();
-    env.chive()
-        .args(["teach", "notes.md"])
-        .args(["--method", "echo X > '{dest}'"])
-        .assert()
-        .success();
-    env.chive()
-        .args(["plan", "restore", "--all", "--root"])
-        .arg(env.tree.path())
-        .assert()
-        .success();
+fn a_typo_in_the_settings_is_an_error_not_a_default() {
+    let env = Env::new("cli_config_typo");
+    env.put("a", "x");
+    for bad in [
+        "ignroe = []\n",
+        "[policy.restore]\noverwrite = \"yolo\"\n",
+        "[library]\ndeclaration = []\n",
+    ] {
+        env.config(bad);
+        let (out, code) = env.run(&["scan", env.home.to_str().unwrap()]);
+        assert!(code != 0, "{bad:?} must be refused:\n{out}");
+        assert!(out.contains("config.toml"), "{out}");
+    }
+}
+
+#[test]
+fn export_and_import_move_the_whole_catalog_between_stores() {
+    let a = Env::new("cli_export_a");
+    a.put("notes.md", "x");
+    a.put("junk.bin", "x");
+    a.scan();
+    a.ok(&["mark", "junk.bin", "not-needed"]);
+    a.ok(&[
+        "mark",
+        "notes.md",
+        "backed-up",
+        "--command",
+        "echo n > '{dest}'",
+    ]);
+    let archive = a.root.join("out/archive.toml");
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    let out = a.ok(&["export", "--to", archive.to_str().unwrap()]);
+    assert!(out.contains("exported 2 file(s)"), "{out}");
+
+    let b = Env::new("cli_export_b");
+    let out = b.ok(&["import", "--from", archive.to_str().unwrap()]);
+    assert!(out.contains("imported 2 file(s) and 2 mark(s)"), "{out}");
+    assert_eq!(b.catalog_text(), a.catalog_text());
+    assert_eq!(b.ok(&["status"]), a.ok(&["status"]));
+
+    let out = b.exits(1, &["import", "--from", "/no/such/archive.toml"]);
+    assert!(out.contains("I/O error"), "{out}");
+}
+
+#[test]
+fn clean_asks_first_and_removes_only_what_is_not_needed() {
+    let env = Env::new("cli_clean");
+    env.put("keep.md", "x");
+    env.put("junk.bin", "x");
+    env.put("more/junk.iso", "x");
+    env.scan();
+    env.ok(&["mark", "junk.bin", "not-needed"]);
+    env.ok(&["mark", "more/junk.iso", "not-needed"]);
+
+    let preview = env.ok(&["clean", "--dry-run"]);
+    assert!(preview.contains("Would remove 2 file(s):"), "{preview}");
+    assert!(env.has("junk.bin"));
+
+    // Nobody is at the terminal to say yes.
+    let unanswered = env.ok(&["clean"]);
+    assert!(
+        unanswered.contains("Remove 2 file(s)? [y/N]"),
+        "{unanswered}"
+    );
+    assert!(unanswered.contains("nothing removed"), "{unanswered}");
+    assert!(env.has("junk.bin"));
+
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("removed 2 file(s)"), "{out}");
+    assert!(!env.has("junk.bin") && !env.has("more/junk.iso"));
+    assert!(env.has("keep.md"));
+    assert_eq!(env.paths_in("not-needed"), Vec::<String>::new());
+    assert!(
+        env.catalog_text().contains("mark = \"not-needed\""),
+        "the marks stay: they are what the owner said, not what is on disk"
+    );
+
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("nothing to remove"), "{out}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_file_clean_cannot_remove_is_a_nonzero_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("cli_clean_failure");
+    env.put("locked/junk.bin", "x");
+    env.put("free.bin", "x");
+    env.scan();
+    env.ok(&["mark", "locked/junk.bin", "not-needed"]);
+    env.ok(&["mark", "free.bin", "not-needed"]);
+    let dir = env.home.join("locked");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let (out, code) = env.run(&["clean", "--force"]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::metadata(dir.join("junk.bin")).is_err() {
+        // Running as root: nothing is unremovable, so there is nothing to see.
+        return;
+    }
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("removed 1 file(s)"), "{out}");
+    assert!(out.contains("failed:  locked/junk.bin"), "{out}");
+    assert_eq!(
+        env.paths_in("not-needed"),
+        ["locked/junk.bin"],
+        "what is still on disk is still in the catalog"
+    );
+}
+
+#[test]
+fn the_host_that_was_scanned_is_recorded_without_asking_the_environment() {
+    let env = Env::new("cli_hostname");
+    env.put("a", "x");
+    env.scan();
+    let host = env
+        .catalog()
+        .get("meta")
+        .and_then(|m| m.get("host"))
+        .and_then(|h| h.as_str())
+        .map(str::to_string)
+        .unwrap();
+    assert!(!host.is_empty());
+    #[cfg(unix)]
+    assert_ne!(
+        host, "unknown",
+        "$HOSTNAME is not set here; the kernel was asked"
+    );
 }

@@ -1,32 +1,35 @@
 //! chive — the `home.nix` you never wrote.
 //!
-//! chive scans a machine, decides what matters, and records a recipe for each
-//! meaningful file. On a new or damaged machine it re-derives what is missing
-//! by running those recipes. It never touches a file that already exists.
+//! chive scans a machine and records, for every file, which of three backup
+//! states it is in: something knows how to rebuild it, it needs backing up and
+//! nothing knows how, or the owner said not to bother. On a new or damaged
+//! machine it rebuilds what is missing from that record. It never touches a
+//! file that is already there unless the owner's policy says to.
 //!
-//! The archive is the product; deleting is a side benefit (D18).
-//!
-//! The library is organised into small focused modules:
-//!
-//! - [`model`] — the domain types (verdict, origin, source, category, entry).
-//! - [`act`] — the ordered owner-act log, the durable record of a decision.
-//! - [`error`] — typed errors mapped to process exit codes.
-//! - [`runner`] — the one seam through which external commands run.
-//! - [`catalog`] — the catalog: TOML as truth, SQLite as a derived index.
-//! - [`config`] — user-editable settings (ignore list, verdict rules).
-//! - [`rules`] — the owner's verdict policy, as sandboxed Rhai scripts.
-//! - [`store`] — where chive keeps its state.
-//! - [`provenance`] — how chive infers a recipe for a file.
+//! - [`model`] — the three states, who decided, and a catalog entry.
+//! - [`mark`] — the owner's marks: the ordered record of what they said.
+//! - [`catalog`] — the catalog file and the path-containment boundary.
+//! - [`library`] — recipes and package managers as data, and how a recipe call
+//!   becomes commands on the machine that restores.
+//! - [`probe`] — how a scan proposes a recipe without being told.
+//! - [`rules`] — the owner's policy, as sandboxed Rhai scripts.
+//! - [`scan`] — deciding the state of every file.
+//! - [`restore`] — planning and applying a rebuild.
+//! - [`clean`] — removing what is not needed.
+//! - [`runner`] — the one seam through which external programs run.
+//! - [`config`], [`store`], [`app`], [`cli`], [`error`].
 
-pub mod act;
-pub mod action;
 pub mod app;
 pub mod catalog;
+pub mod clean;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod library;
+pub mod mark;
 pub mod model;
-pub mod provenance;
+pub mod probe;
+pub mod restore;
 pub mod rules;
 pub mod runner;
 pub mod scan;
