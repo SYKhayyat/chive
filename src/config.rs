@@ -101,16 +101,25 @@ pub enum Overwrite {
     /// Never write over an existing file. D15 as written.
     #[default]
     Refuse,
-    /// Copy the existing file to `<dest>.chive-backup`, then replace it.
+    /// Keep the existing file at `<dest>.chive-backup`, then replace it.
     Backup,
     /// Replace without asking. The escape hatch.
     Overwrite,
 }
 
 impl Overwrite {
-    /// The suffix a displaced file is copied to. Mirrors Shall's
+    /// The suffix a displaced file is kept under. Mirrors Shall's
     /// `<target>.shall-backup` (`decisions.md`, II.13).
     pub const BACKUP_SUFFIX: &'static str = ".chive-backup";
+
+    /// The spelling `config.toml` uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Overwrite::Refuse => "refuse",
+            Overwrite::Backup => "backup",
+            Overwrite::Overwrite => "overwrite",
+        }
+    }
 }
 
 /// How much an imported catalog's root is trusted (D25).
@@ -130,6 +139,17 @@ pub enum RootScope {
     Warn,
     /// Accept anything, silently.
     Any,
+}
+
+impl RootScope {
+    /// The spelling `config.toml` uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RootScope::HomeOnly => "home-only",
+            RootScope::Warn => "warn",
+            RootScope::Any => "any",
+        }
+    }
 }
 
 /// `config.toml`'s two judgement-call surfaces (D24, D25). Both default to the
@@ -345,6 +365,22 @@ mod config_tests {
         // machine's root, so refusing outside-home by default would break the
         // migration chive exists for (D25).
         assert_eq!(c.root_scope(), RootScope::Warn);
+    }
+
+    #[test]
+    fn a_level_is_shown_in_the_spelling_the_file_takes() {
+        for level in [Overwrite::Refuse, Overwrite::Backup, Overwrite::Overwrite] {
+            let parsed: Overwrite = toml::Value::String(level.as_str().into())
+                .try_into()
+                .unwrap();
+            assert_eq!(parsed, level);
+        }
+        for scope in [RootScope::HomeOnly, RootScope::Warn, RootScope::Any] {
+            let parsed: RootScope = toml::Value::String(scope.as_str().into())
+                .try_into()
+                .unwrap();
+            assert_eq!(parsed, scope);
+        }
     }
 
     #[test]

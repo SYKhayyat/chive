@@ -61,10 +61,11 @@ impl DecidedBy {
         }
     }
 
-    /// Whether the owner stands behind this decision, directly or through a
-    /// file they wrote and named.
-    pub fn is_the_owners_word(self) -> bool {
-        !matches!(self, DecidedBy::Chive)
+    /// Whether whoever decided could have said *how*: the owner's mark and a
+    /// declaration carry a recipe call. A rule returns a state and nothing
+    /// else, and chive's own guess is never the owner's word.
+    pub fn can_say_how(self) -> bool {
+        matches!(self, DecidedBy::Owner | DecidedBy::Declaration)
     }
 }
 
@@ -104,10 +105,10 @@ mod state_tests {
     }
 
     #[test]
-    fn only_chives_own_guess_is_not_the_owners_word() {
-        assert!(DecidedBy::Owner.is_the_owners_word());
-        assert!(DecidedBy::Rule.is_the_owners_word());
-        assert!(DecidedBy::Declaration.is_the_owners_word());
-        assert!(!DecidedBy::Chive.is_the_owners_word());
+    fn only_a_mark_or_a_declaration_can_say_how() {
+        assert!(DecidedBy::Owner.can_say_how());
+        assert!(DecidedBy::Declaration.can_say_how());
+        assert!(!DecidedBy::Rule.can_say_how());
+        assert!(!DecidedBy::Chive.can_say_how());
     }
 }

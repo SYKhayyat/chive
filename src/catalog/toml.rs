@@ -63,6 +63,7 @@ struct TomlFile {
     category: Option<Category>,
     #[serde(default = "default_present", skip_serializing_if = "is_true")]
     present: bool,
+    #[serde(default)]
     size: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modified: Option<String>,
@@ -374,6 +375,17 @@ mod toml_tests {
             let text = with_file(&format!("{base}{bad}"));
             assert!(from_str(&text, Path::new("t.toml")).is_err(), "{why}");
         }
+    }
+
+    #[test]
+    fn only_path_state_and_who_decided_are_required_of_an_entry() {
+        let text = "[meta]\nroot = \"/home/u\"\nscanned_at = \"t\"\nhost = \"h\"\n\
+                    [[files]]\npath = \"opt/bin/rg\"\nstate = \"backed-up\"\ndecided_by = \"chive\"\n\
+                    recipe = \"install-package\"\n[files.args]\nkind = \"system\"\npackage = \"ripgrep\"\n";
+        let c = from_str(text, Path::new("hand-written.toml")).unwrap();
+        let e = c.by_path("opt/bin/rg").unwrap();
+        assert_eq!(e.seen.size, 0);
+        assert!(e.seen.present);
     }
 
     #[test]

@@ -191,11 +191,11 @@ pub fn facts_for(abs: &Path, rel: &str, size: i64, asked: &crate::probe::Asked) 
         path: rel.to_string(),
         size,
         extension: rel
-            .rsplit('.')
+            .rsplit('/')
             .next()
-            .filter(|e| *e != rel)
-            .unwrap_or_default()
-            .to_ascii_lowercase(),
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase())
+            .unwrap_or_default(),
         is_symlink,
         link_resolves: crate::probe::dead::link_resolves_for_rule(abs),
         package: asked.package().unwrap_or_default().to_string(),
@@ -426,5 +426,16 @@ mod rules_tests {
         std::fs::write(&abs, "x").unwrap();
         let f = facts_for(&abs, "FILE.APK", 1, &crate::probe::Asked::default());
         assert_eq!(f.extension, "apk");
+    }
+
+    #[test]
+    fn the_extension_fact_is_the_files_own_and_not_its_directorys() {
+        let none = Path::new("/nonexistent");
+        assert_eq!(facts_for(none, "conf.d/README", 1, None).extension, "");
+        assert_eq!(
+            facts_for(none, "conf.d/app.TOML", 1, None).extension,
+            "toml"
+        );
+        assert_eq!(facts_for(none, "a.tar.gz", 1, None).extension, "gz");
     }
 }

@@ -46,8 +46,14 @@ fn config_show_reports_every_setting_at_its_default() {
     let env = Env::new("cli_config_show");
     let out = env.ok(&["config", "show"]);
     assert!(out.contains("not written yet"), "{out}");
-    assert!(out.contains("policy.restore.overwrite = Refuse"), "{out}");
-    assert!(out.contains("policy.catalog.root_scope = Warn"), "{out}");
+    assert!(
+        out.contains("policy.restore.overwrite = \"refuse\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("policy.catalog.root_scope = \"warn\""),
+        "{out}"
+    );
     assert!(out.contains("ignore: 10 directories"), "{out}");
     assert!(out.contains("declarations: none"), "{out}");
     assert!(out.contains("rules:  none"), "{out}");
@@ -57,7 +63,10 @@ fn config_show_reports_every_setting_at_its_default() {
          [[rules]]\nname = \"mine\"\nscript = '()'\n",
     );
     let out = env.ok(&["--declare", "/srv/extra", "config", "show"]);
-    assert!(out.contains("policy.restore.overwrite = Backup"), "{out}");
+    assert!(
+        out.contains("policy.restore.overwrite = \"backup\""),
+        "{out}"
+    );
     assert!(out.contains("  - /srv/decl\n  - /srv/extra"), "{out}");
     assert!(out.contains("  - mine"), "{out}");
 }
@@ -159,7 +168,6 @@ fn clean_asks_first_and_removes_only_what_is_not_needed() {
     assert!(out.contains("removed 2 file(s)"), "{out}");
     assert!(!env.has("junk.bin") && !env.has("more/junk.iso"));
     assert!(env.has("keep.md"));
-    assert_eq!(env.paths_in("not-needed"), Vec::<String>::new());
     assert!(
         env.catalog_text().contains("mark = \"not-needed\""),
         "the marks stay: they are what the owner said, not what is on disk"
@@ -167,6 +175,63 @@ fn clean_asks_first_and_removes_only_what_is_not_needed() {
 
     let out = env.ok(&["clean", "--force"]);
     assert!(out.contains("nothing to remove"), "{out}");
+}
+
+#[test]
+#[cfg(unix)]
+fn what_clean_leaves_in_the_catalog_is_what_a_scan_would_write() {
+    let env = Env::new("cli_clean_rederives");
+    env.put("keep.md", "x");
+    env.put("junk.bin", "x");
+    env.symlink_to_nothing("dead");
+    env.scan();
+    env.ok(&["mark", "junk.bin", "not-needed"]);
+    env.ok(&["clean", "--force"]);
+
+    let junk = env.entry("junk.bin");
+    assert_eq!(
+        junk.state(),
+        "not-needed",
+        "the owner still speaks for it, so it is still recorded"
+    );
+    assert!(!junk.present());
+    assert!(
+        env.find_entry("dead").is_none(),
+        "nobody speaks for a dead link that is gone"
+    );
+
+    let files = |text: &str| {
+        toml::from_str::<toml::Value>(text)
+            .unwrap()
+            .get("files")
+            .cloned()
+    };
+    let before = env.catalog_text();
+    env.scan();
+    assert_eq!(
+        files(&before),
+        files(&env.catalog_text()),
+        "a rescan changed what clean wrote"
+    );
+}
+
+#[test]
+fn clean_counts_only_what_it_removed() {
+    let env = Env::new("cli_clean_absent");
+    env.put("keep.md", "x");
+    env.put("junk.bin", "x");
+    env.scan();
+    env.ok(&["mark", "junk.bin", "not-needed"]);
+    env.ok(&["mark", "never/was/here.iso", "not-needed"]);
+
+    let preview = env.ok(&["clean", "--dry-run"]);
+    assert!(
+        preview.contains("Would remove 1 file(s):\n  junk.bin\n"),
+        "{preview}"
+    );
+    assert!(!preview.contains("never/was/here.iso"), "{preview}");
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("removed 1 file(s)"), "{out}");
 }
 
 #[test]
@@ -191,11 +256,11 @@ fn a_file_clean_cannot_remove_is_a_nonzero_exit() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("removed 1 file(s)"), "{out}");
     assert!(out.contains("failed:  locked/junk.bin"), "{out}");
-    assert_eq!(
-        env.paths_in("not-needed"),
-        ["locked/junk.bin"],
-        "what is still on disk is still in the catalog"
+    assert!(
+        env.entry("locked/junk.bin").present(),
+        "what is still on disk is still recorded as being there"
     );
+    assert!(!env.entry("free.bin").present());
 }
 
 #[test]

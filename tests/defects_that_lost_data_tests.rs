@@ -121,12 +121,23 @@ fn a_scan_does_not_replace_a_catalog_it_cannot_read() {
     assert!(out.contains("cannot be read"), "{out}");
     assert!(out.contains("every mark in it"), "{out}");
 
+    let other = env.root.join("other.toml");
+    std::fs::write(
+        &other,
+        format!(
+            "[meta]\nroot = {:?}\nscanned_at = \"t\"\nhost = \"h\"\n",
+            env.home
+        ),
+    )
+    .unwrap();
     for verb in [
         vec!["status"],
         vec!["holes"],
         vec!["mark", "junk.bin", "needs-backup"],
         vec!["clean", "--force"],
         vec!["restore", "--yes"],
+        vec!["export"],
+        vec!["import", "--from", other.to_str().unwrap()],
     ] {
         let (out, code) = env.run(&verb);
         assert!(

@@ -214,6 +214,8 @@ Every open question lives here with a status. Do not answer an open question in 
   | `any` | Accept anything. |
 
 - **Extended 11-28**: `restore --from <archive>` reads an archive without importing it, so the same judgement is asked there: when the root it would write into is the archive's own (no `--root` given) the policy above applies — named under `warn`, refused under `home-only`.
+- **Inconsistent, noticed 11-29**: the table above calls `home-only` the default. `target-state.md`, `why.md`, the config template and the code all say `warn`, with the reason (a catalog from another machine names that machine's root, so `home-only` would refuse the migration). This entry was not edited to match: which of the two the owner ruled is theirs to say.
+- **Brought into line 11-29**: this entry says an unusable root is refused with exit 3. It exited 1 (`Error::Catalog`), as did a path that breaks containment, which #37 also records as exit 3. Both are `Error::Refused` now.
 
 ### D5 — Variants live on the recipe and resolve at run time (owner ruling 11-28)
 

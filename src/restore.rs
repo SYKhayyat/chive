@@ -63,6 +63,30 @@ pub enum Fate {
     Refused(String),
 }
 
+/// What chive does about a file occupying the place of one it is restoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTheWay {
+    Nothing,
+    /// Moved here and kept (`backup`).
+    KeptAt(PathBuf),
+    /// Moved here while the recipe runs, and removed once the file is back
+    /// (`overwrite`, for a recipe that will not write over an occupant).
+    AsideAt(PathBuf),
+    /// Left where it is: the command that restores the file replaces it
+    /// (`overwrite`, for a package manager or a checkout).
+    LeftForTheCommand,
+}
+
+impl InTheWay {
+    /// Where the occupant is moved before the first command, if it is.
+    fn moved_to(&self) -> Option<&Path> {
+        match self {
+            InTheWay::KeptAt(p) | InTheWay::AsideAt(p) => Some(p),
+            InTheWay::Nothing | InTheWay::LeftForTheCommand => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// A package to install rather than a file to rebuild. Nothing is at
@@ -127,7 +151,7 @@ pub fn present(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-/// Where a file in the way is copied before it is replaced.
+/// Where a file in the way is kept under `backup`.
 pub fn backup_path(dest: &Path) -> PathBuf {
     beside(dest, Overwrite::BACKUP_SUFFIX)
 }
@@ -461,6 +485,8 @@ pub fn apply(
     announce: &mut dyn FnMut(&[String]),
 ) -> Vec<(String, Outcome)> {
     let mut failed: HashMap<usize, String> = HashMap::new();
+    // The items whose place chive emptied, and where the occupant went.
+    let mut moved: HashMap<usize, &Path> = HashMap::new();
 
     // Everything chive does to make room happens before the first command, so
     // a refusal here leaves no recipe half-run.
@@ -476,6 +502,7 @@ pub fn apply(
                 failed.insert(i, why);
                 continue;
             }
+            moved.insert(i, to);
         }
         let made = match item.dest.parent() {
             Some(parent) if *writes_dest => std::fs::create_dir_all(parent)
@@ -504,18 +531,19 @@ pub fn apply(
         }
         // An earlier step can restore more than it was asked for: one clone
         // brings every file of a repository. A step that says it is only for a
-        // file still missing has nothing left to do then. A file that was in
-        // the way from the start is not "restored" by still being there.
+        // file still missing has nothing left to do then. A file left in place
+        // for the command to replace is not "restored" by still being there.
         let nothing_left = command.if_still_missing
             && users.iter().all(|i| {
                 let item = &plan.items[*i];
-                matches!(
+                let left_in_place = matches!(
                     item.fate,
                     Fate::Run {
                         left_in_place: false,
                         ..
                     }
-                ) && present(&item.dest)
+                );
+                !left_in_place && present(&item.dest)
             });
         if nothing_left {
             continue;
@@ -1005,6 +1033,48 @@ steps = [
         assert_eq!(
             std::fs::read_to_string(backup_path(&dest)).unwrap(),
             "old binary"
+        );
+    }
+
+    #[test]
+    fn a_command_that_fails_leaves_the_file_that_was_in_the_way_where_it_was() {
+        for policy in [Overwrite::Backup, Overwrite::Overwrite] {
+            let m = fresh_machine();
+            let dest = m.root.join("a.txt");
+            std::fs::write(&dest, "ORIGINAL").unwrap();
+            let c = catalog(vec![command("a.txt", "echo new > '{dest}'")]);
+            let p = plan_on(&c, &m.root, &ALL, policy);
+            let mut mock = Mock::default();
+            mock.on_run(|_| Some(Output::failed(1, "no")));
+            assert!(matches!(run(&p, &mock)[0].1, Outcome::Failed(_)));
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ORIGINAL");
+            let left: Vec<_> = std::fs::read_dir(&m.root).unwrap().flatten().collect();
+            assert_eq!(left.len(), 1, "{policy:?}: nothing is left beside it");
+        }
+    }
+
+    #[test]
+    fn what_a_failed_command_left_behind_is_not_deleted_to_put_the_old_file_back() {
+        let m = fresh_machine();
+        let dest = m.root.join("a.txt");
+        std::fs::write(&dest, "ORIGINAL").unwrap();
+        let c = catalog(vec![command("a.txt", "echo new > '{dest}'")]);
+        let p = plan_on(&c, &m.root, &ALL, Overwrite::Overwrite);
+        let mut mock = Mock::default();
+        let writes = dest.clone();
+        mock.on_run(move |_| {
+            std::fs::write(&writes, "HALF").unwrap();
+            Some(Output::failed(1, "no"))
+        });
+        let outcome = run(&p, &mock).remove(0).1;
+        let Outcome::Failed(why) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(why.contains("what was there before is at"), "{why}");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "HALF");
+        assert_eq!(
+            std::fs::read_to_string(aside_path(&dest)).unwrap(),
+            "ORIGINAL"
         );
     }
 

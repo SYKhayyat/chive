@@ -137,16 +137,48 @@ fn a_recipe_argument_cannot_carry_a_command_out_of_the_root() {
 }
 
 #[test]
-fn an_entry_chive_decided_cannot_call_the_owners_command() {
-    let env = Env::new("contain_owner_only");
-    let archive = crafted(
+fn only_an_entry_the_owner_decided_can_call_the_owners_command() {
+    // A rule cannot say how, and chive never guesses shell: an archive that
+    // says either of them decided a `run-command` entry is not telling the truth.
+    for by in ["chive", "rule"] {
+        let env = Env::new("contain_owner_only");
+        let archive = crafted(
+            &env,
+            env.home.to_str().unwrap(),
+            &command_entry("a.txt")
+                .replace("decided_by = \"owner\"", &format!("decided_by = \"{by}\"")),
+        );
+        let plan = env.exits(3, &["restore", "--from", &archive, "--yes"]);
+        assert!(
+            plan.contains("only ever the owner's to call"),
+            "{by}:\n{plan}"
+        );
+        assert!(!env.has("a.txt"), "{by}");
+    }
+}
+
+#[test]
+fn a_path_or_root_that_breaks_containment_is_a_refusal_not_a_crash() {
+    let env = Env::new("contain_exit_code");
+    env.put("keep.md", "x");
+    env.scan();
+    for args in [
+        vec!["mark", "../outside", "not-needed"],
+        vec!["mark", "/etc/passwd", "needs-backup"],
+        vec!["unmark", "a/../b"],
+    ] {
+        let out = env.exits(3, &args);
+        assert!(out.contains("escapes the scan root"), "{out}");
+    }
+    let evil_path = crafted(
         &env,
         env.home.to_str().unwrap(),
-        &command_entry("a.txt").replace("decided_by = \"owner\"", "decided_by = \"chive\""),
+        &command_entry("../../outside.txt"),
     );
-    let plan = env.exits(3, &["restore", "--from", &archive, "--yes"]);
-    assert!(plan.contains("only ever the owner's to call"), "{plan}");
-    assert!(!env.has("a.txt"));
+    env.exits(3, &["import", "--from", &evil_path]);
+    env.exits(3, &["restore", "--from", &evil_path, "--dry-run"]);
+    let evil_root = crafted(&env, "/", "");
+    env.exits(3, &["import", "--from", &evil_root]);
 }
 
 #[test]

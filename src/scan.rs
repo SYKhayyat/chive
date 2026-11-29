@@ -22,9 +22,25 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::library::Library;
 use crate::mark::{Mark, MarkKind, MarkLog};
-use crate::model::{DecidedBy, Decision, FileEntry, Seen, State, classify};
+use crate::model::{DecidedBy, Decision, FileEntry, RecipeCall, Seen, State, classify};
 use crate::probe::{Asked, Ladder, dead};
 use crate::rules::{self, Rules, Says};
+
+/// Something a scan met, or was told about, and could not put in the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrecorded {
+    /// As a person would name it: relative to the scan root where it has such
+    /// a name, the full path where it does not.
+    pub path: String,
+    pub why: String,
+}
+
+/// What a scan produced: the entries, and everything it has to own up to.
+#[derive(Debug, Default)]
+pub struct Scanned {
+    pub files: Vec<FileEntry>,
+    pub unrecorded: Vec<Unrecorded>,
+}
 
 pub struct Scanner<'a> {
     library: &'a Library,
@@ -248,6 +264,16 @@ impl<'a> Scanner<'a> {
         rel: &str,
         mark: Option<&Mark>,
     ) -> Result<Option<FileEntry>> {
+        if self.never_cataloged(root, rel).is_some() {
+            return Ok(None);
+        }
+        self.decide(root, rel, mark)
+    }
+
+    /// [`Scanner::entry_for`], for a path already known to be one a catalog
+    /// may hold: the walk only reaches such paths, and asking again for every
+    /// file of a home directory is an lstat each.
+    fn decide(&self, root: &Path, rel: &str, mark: Option<&Mark>) -> Result<Option<FileEntry>> {
         let abs = root.join(rel);
         let meta = std::fs::symlink_metadata(&abs).ok();
         let seen = see(meta.as_ref());
@@ -277,6 +303,17 @@ impl<'a> Scanner<'a> {
             };
             return Ok(Some(entry(decision, DecidedBy::Owner)));
         }
+
+        let declared = self.library.bindings().get(rel);
+        if !seen.present && declared.is_none() {
+            return Ok(None);
+        }
+        let declared = declared.map(|b| (b.call.clone(), DecidedBy::Declaration));
+        let backed_up = |(call, decided_by): (RecipeCall, DecidedBy)| {
+            let mut e = entry(Decision::BackedUp(call.clone()), decided_by);
+            e.category = category.or(self.library.recipe(&call.recipe).and_then(|r| r.category));
+            e
+        };
 
         let asked = if seen.present {
             self.ladder.ask(&abs)
@@ -313,9 +350,6 @@ impl<'a> Scanner<'a> {
             return Ok(Some(e));
         }
 
-        if !seen.present {
-            return Ok(None);
-        }
         if dead::is_dangling_link(&abs) {
             if let Some(call) = self.link_to_something_owed(root, &abs) {
                 return Ok(Some(entry(Decision::BackedUp(call), DecidedBy::Chive)));

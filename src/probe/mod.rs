@@ -51,6 +51,27 @@ enum Prober<'a> {
     Symlink(symlink::SymlinkProber<'a>),
 }
 
+impl Prober<'_> {
+    fn guess(&self) -> Guess {
+        match self {
+            Prober::Package(_) => Guess::Package,
+            Prober::Git(_) => Guess::Git,
+            Prober::Symlink(_) => Guess::Symlink,
+        }
+    }
+}
+
+/// Whether a claim carries exactly the arguments its evidence promises a
+/// recipe row: the library checks rows against that promise when it loads.
+fn supplied_as_promised(guess: Guess, call: &RecipeCall) -> bool {
+    let (always, sometimes) = guess.supplies();
+    always.iter().all(|a| call.args.contains_key(*a))
+        && call
+            .args
+            .keys()
+            .all(|a| always.contains(&a.as_str()) || sometimes.contains(&a.as_str()))
+}
+
 pub struct Ladder<'a> {
     rungs: Vec<(String, Prober<'a>)>,
 }
@@ -129,6 +150,10 @@ impl<'a> Ladder<'a> {
             };
             match answer {
                 Answer::Claim(call) => {
+                    debug_assert!(
+                        supplied_as_promised(prober.guess(), &call),
+                        "{recipe} was claimed with {call}"
+                    );
                     asked.claim = Some(call);
                     break;
                 }

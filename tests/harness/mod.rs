@@ -301,6 +301,11 @@ impl Env {
         link
     }
 
+    #[cfg(unix)]
+    pub fn symlink_to_nothing(&self, link_rel: &str) -> PathBuf {
+        self.symlink(link_rel, Path::new("nowhere-at-all"))
+    }
+
     /// Commit everything under `home/<rel>` as a real git repository.
     pub fn git_repo(&self, rel: &str) -> PathBuf {
         let repo = self.home.join(rel);

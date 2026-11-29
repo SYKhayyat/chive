@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests;
 mod a_declaration_outranks_what_chive_guesses_tests;
+mod a_file_in_the_way_is_replaced_as_the_policy_says_tests;
 mod a_home_directory_scan_finds_real_recipes_tests;
 mod a_mark_on_a_folder_speaks_for_everything_in_it_tests;
 mod a_recipe_resolves_on_the_machine_that_restores_tests;
@@ -26,10 +27,12 @@ mod restore_plans_first_then_applies_tests;
 mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
+mod the_spec_shows_what_chive_really_prints_tests;
 
 const DECLARED: &[&str] = &[
     "a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests",
     "a_declaration_outranks_what_chive_guesses_tests",
+    "a_file_in_the_way_is_replaced_as_the_policy_says_tests",
     "a_home_directory_scan_finds_real_recipes_tests",
     "a_mark_on_a_folder_speaks_for_everything_in_it_tests",
     "a_recipe_resolves_on_the_machine_that_restores_tests",
@@ -46,6 +49,7 @@ const DECLARED: &[&str] = &[
     "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
+    "the_spec_shows_what_chive_really_prints_tests",
 ];
 
 #[test]
