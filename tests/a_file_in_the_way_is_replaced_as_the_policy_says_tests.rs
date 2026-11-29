@@ -139,16 +139,3 @@ fn a_failed_restore_puts_back_what_was_in_the_way() {
     }
 }
 
-#[test]
-fn a_directory_in_the_way_is_refused_not_replaced() {
-    for (policy, name) in [(BACKUP, "way_dir_backup"), (OVERWRITE, "way_dir_overwrite")] {
-        let (fresh, archive) = link_archive(name);
-        fresh.put("link/inside.md", "KEEP");
-        fresh.config(policy);
-
-        let out = fresh.restore_exits(3, &archive, &["--yes"]);
-        assert!(out.contains("a directory"), "{name}:\n{out}");
-        assert_eq!(fresh.read("link/inside.md"), "KEEP", "{name}");
-        assert!(!fresh.has("link/target.txt"), "{name}: nothing was run");
-    }
-}

@@ -78,7 +78,7 @@ impl Library {
                 call.recipe
             ));
         };
-        if recipe.owner_only && !decided_by.can_say_how() {
+        if recipe.owner_only && !decided_by.is_the_owners_word() {
             return Err(format!(
                 "`{}` is only ever the owner's to call, and this entry says {decided_by} decided it",
                 recipe.name

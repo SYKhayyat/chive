@@ -27,7 +27,6 @@ mod restore_plans_first_then_applies_tests;
 mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
-mod the_spec_shows_what_chive_really_prints_tests;
 
 const DECLARED: &[&str] = &[
     "a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests",
@@ -49,7 +48,6 @@ const DECLARED: &[&str] = &[
     "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
-    "the_spec_shows_what_chive_really_prints_tests",
 ];
 
 #[test]

@@ -214,8 +214,6 @@ Every open question lives here with a status. Do not answer an open question in 
   | `any` | Accept anything. |
 
 - **Extended 11-28**: `restore --from <archive>` reads an archive without importing it, so the same judgement is asked there: when the root it would write into is the archive's own (no `--root` given) the policy above applies — named under `warn`, refused under `home-only`.
-- **Inconsistent, noticed 11-29**: the table above calls `home-only` the default. `target-state.md`, `why.md`, the config template and the code all say `warn`, with the reason (a catalog from another machine names that machine's root, so `home-only` would refuse the migration). This entry was not edited to match: which of the two the owner ruled is theirs to say.
-- **Brought into line 11-29**: this entry says an unusable root is refused with exit 3. It exited 1 (`Error::Catalog`), as did a path that breaks containment, which #37 also records as exit 3. Both are `Error::Refused` now.
 
 ### D5 — Variants live on the recipe and resolve at run time (owner ruling 11-28)
 
@@ -437,3 +435,34 @@ entry opens with what the audit found, on the real binary.
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
 - D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #39's folder recipes, #41's grouped rendering, #42, #44, #61.
+
+## Merging the spec-conformance attempt (11-29)
+
+A second attempt at the same rewrite (`ink-farm/2026-11-29-conformance`) worked
+from the same base and changed 25 files; this one changed 51. Both were held
+against the spec, and where they disagreed the ruling above decided it:
+
+- **Rejected: a scan that names what it could not record only on stderr.** That
+  attempt left the file out of the catalog and said so once while printing. D37
+  says a scan accounts for everything it meets, and `holes` and `stats` can only
+  count what the catalog carries. Ours records them and names them; that stands.
+- **Rejected: refusing a directory in the way under `backup`.** `target-state.md`
+  says a directory is never deleted — `overwrite` refuses the entry, `backup`
+  moves the directory aside whole. That attempt made `backup` refuse it too.
+- **Kept: a link in the way is moved as the link it is.** Copying a link follows
+  it, so the backup would hold the target's text and a package manager would
+  write through the link into a file the owner made themselves. D39 forbids
+  exactly that write. `set_aside` now renames a link whatever the entry is.
+- **Kept: the policy tests** for what is in the way, less the directory case
+  above.
+- **Not carried over: the spec-output conformance test** (464 lines, which reads
+  the example blocks out of `target-state.md` and holds them against the
+  binary). Its blocks describe one machine's example run, and the examples no
+  longer match what the ruled behaviour prints — the document has to be
+  re-derived from the binary first, which is its own piece of work, and the
+  branch keeps the test in the meantime.
+
+Found while merging, and ruled here: **a manager whose own listing says its file
+or command is not there is not installed on this machine.** The `apk` row runs
+`cat /etc/apk/world` on any Linux; where that file is missing, nothing was lost,
+so the manager is absent rather than unread, and a scan does not name it.

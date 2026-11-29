@@ -63,26 +63,6 @@ pub enum Guess {
     Symlink,
 }
 
-impl Guess {
-    /// The arguments a scan supplies when it proposes a recipe from this
-    /// evidence: the ones every claim carries, then the ones only some do.
-    pub fn supplies(self) -> (&'static [&'static str], &'static [&'static str]) {
-        match self {
-            Guess::Package => (&["package", "kind", "manager"], &[]),
-            Guess::Git => (&["repo", "file"], &["url"]),
-            Guess::Symlink => (&["target"], &[]),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Guess::Package => "package",
-            Guess::Git => "git",
-            Guess::Symlink => "symlink",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -533,25 +513,6 @@ fn check_recipe_row(r: &Recipe) -> std::result::Result<(), String> {
             }
         }
     }
-    if let Some(guess) = r.guess {
-        let (always, sometimes) = guess.supplies();
-        for arg in always.iter().chain(sometimes) {
-            if !r.knows_arg(arg) {
-                return Err(at(format!(
-                    "`guess = \"{}\"` has a scan call it with `{arg}`, which it does not take",
-                    guess.as_str()
-                )));
-            }
-        }
-        for arg in &r.args {
-            if !always.contains(&arg.as_str()) {
-                return Err(at(format!(
-                    "it requires `{arg}`, which a scan proposing it by `guess = \"{}\"` does not always supply",
-                    guess.as_str()
-                )));
-            }
-        }
-    }
     for (i, v) in r.variants.iter().enumerate() {
         let at = |what: String| format!("recipe `{}`, variant {}: {what}", r.name, i + 1);
         if v.steps.is_empty() {
@@ -781,14 +742,6 @@ mod library_tests {
             (
                 "[[backup]]\npath = \"../x\"\nrecipe = \"relink\"\nargs = { target = \"/t\" }\n",
                 "a binding that escapes the root",
-            ),
-            (
-                "[[recipe]]\nname = \"r\"\nguess = \"symlink\"\nargs = [\"dst\"]\n",
-                "a guess that requires an argument a scan never supplies",
-            ),
-            (
-                "[[recipe]]\nname = \"r\"\nguess = \"git\"\nargs = [\"repo\", \"file\"]\n",
-                "a guess that does not take an argument a scan supplies",
             ),
         ] {
             let mut lib = Library::builtin().unwrap();

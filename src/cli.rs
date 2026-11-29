@@ -785,7 +785,7 @@ fn catalog_path_of(typed: &str, root: &Path) -> Result<String> {
 fn record(app: &App, mut catalog: Catalog, library: &Library, mark: Mark) -> Result<Catalog> {
     let path = mark.path.clone();
     catalog.record(mark)?;
-    let catalog = app.rederive(&catalog, library, &[&path])?;
+    let catalog = app.rederive(&catalog, library, &path)?;
     app.save_catalog(&catalog)?;
     Ok(catalog)
 }
@@ -1188,7 +1188,11 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
         println!(
             "Already here, left alone: {} (policy.restore.overwrite = \"{}\")",
             thousands(here.len()),
-            overwrite.as_str()
+            match overwrite {
+                Overwrite::Refuse => "refuse",
+                Overwrite::Backup => "backup",
+                Overwrite::Overwrite => "overwrite",
+            }
         );
         for item in here.iter().take(10) {
             println!("  {}", item.path);
@@ -1277,12 +1281,9 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
             return Ok(0);
         }
     }
-    // Read before anything is removed: a library that cannot be loaded must
-    // stop the command while the catalog still matches the disk.
-    let library = app.library(&app.config()?)?;
     let (gone, failed) = clean::execute(&plan);
-    let gone_paths: Vec<&str> = gone.iter().map(String::as_str).collect();
-    app.save_catalog(&app.rederive(&catalog, &library, &gone_paths)?)?;
+    let gone_set = gone.iter().map(String::as_str).collect();
+    app.save_catalog(&catalog.without(&gone_set))?;
     println!("removed {} file(s)", gone.len());
     for (rel, why) in &failed {
         println!("failed:  {rel} — {why}");
@@ -1419,18 +1420,12 @@ fn cmd_config_show(app: &App) -> Result<i32> {
         }
     );
     println!();
-    println!(
-        "policy.restore.overwrite = \"{}\"",
-        config.overwrite().as_str()
-    );
+    println!("policy.restore.overwrite = {:?}", config.overwrite());
     println!("   refuse    leave a file that is already there alone");
     println!("   backup    move it to <dest>.chive-backup, then rebuild the file");
     println!("   overwrite replace it without asking");
     println!();
-    println!(
-        "policy.catalog.root_scope = \"{}\"",
-        config.root_scope().as_str()
-    );
+    println!("policy.catalog.root_scope = {:?}", config.root_scope());
     println!("   home-only refuse a catalog root outside your home");
     println!("   warn      accept it and name it (default)");
     println!("   any       accept anything, silently");
@@ -1464,7 +1459,6 @@ fn cmd_import(app: &App, from: Option<PathBuf>, replace: bool, yes: bool) -> Res
     let store_file = app.store.default_catalog_file();
     let path = from.unwrap_or_else(|| store_file.clone());
     let catalog = catalog::toml::read(&path)?;
-    app.catalog_about_to_be_replaced("An import")?;
     let config = app.config()?;
     if let Some(note) = catalog::root_in_scope(&catalog.root, config.root_scope())? {
         eprintln!("note: {note}");

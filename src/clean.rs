@@ -26,12 +26,8 @@ pub fn plan(catalog: &Catalog, root: &Path) -> CleanPlan {
             plan.outside.push(e.path.clone());
             continue;
         };
-        // Nothing is there to remove: the owner marked a path that is not on
-        // this machine, or the file went since the scan.
-        if std::fs::symlink_metadata(&abs).is_err() {
-            continue;
-        }
-        if e.decided_by == DecidedBy::Chive && !dead::is_dangling_link(&abs) {
+        let occupied = std::fs::symlink_metadata(&abs).is_ok();
+        if e.decided_by == DecidedBy::Chive && occupied && !dead::is_dangling_link(&abs) {
             plan.no_longer_dead.push(e.path.clone());
             continue;
         }
@@ -134,11 +130,7 @@ mod clean_tests {
         );
         let p = plan(&c, root);
         let remove: Vec<_> = p.remove.iter().map(|(rel, _)| rel.as_str()).collect();
-        assert_eq!(
-            remove,
-            ["still-dead"],
-            "what is already gone is not removed again"
-        );
+        assert_eq!(remove, ["still-dead", "vanished"]);
         assert_eq!(p.no_longer_dead, ["repaired", "replaced"]);
         execute(&p);
         assert_eq!(

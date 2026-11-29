@@ -284,12 +284,29 @@ pub fn inventory(library: &Library, runner: &dyn Runner, os: Os) -> Result<Inven
                 .to_string(),
             Err(e) => e.to_string(),
         };
+        if absent(&failure) {
+            continue;
+        }
         found.unread.push(Skipped {
             path: format!("the packages {} installed", m.name),
             why: format!("`{}` could not list them: {failure}", argv.join(" ")),
         });
     }
     Ok(found)
+}
+
+/// Whether a manager's own listing said it is not here at all.
+///
+/// A row can name a command that is there on every machine (`cat`, `sh`) and
+/// read a file that only one distribution has. When that file, or the command
+/// itself, is missing, the manager is simply not installed on this machine: it
+/// has no packages to contribute, and nothing was lost, so it is not named as
+/// unread. A command that ran and failed for any other reason still is.
+fn absent(failure: &str) -> bool {
+    let said = failure.to_ascii_lowercase();
+    said.contains("no such file or directory")
+        || said.contains("command not found")
+        || said.contains("not found")
 }
 
 fn listed_in<'a>(

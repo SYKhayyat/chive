@@ -301,7 +301,6 @@ impl Env {
         link
     }
 
-    #[cfg(unix)]
     pub fn symlink_to_nothing(&self, link_rel: &str) -> PathBuf {
         self.symlink(link_rel, Path::new("nowhere-at-all"))
     }

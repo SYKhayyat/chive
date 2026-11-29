@@ -50,7 +50,7 @@ pub fn escape_reason(path: &str) -> Option<&'static str> {
 /// holds validated paths, so an invalid one cannot exist in memory.
 pub fn validate_path(path: &str) -> Result<()> {
     match escape_reason(path) {
-        Some(why) => Err(Error::Refused(format!(
+        Some(why) => Err(Error::Catalog(format!(
             "entry path {path:?} escapes the scan root: {why}"
         ))),
         None => Ok(()),
@@ -67,7 +67,7 @@ pub fn validate_path(path: &str) -> Result<()> {
 /// `RootScope` is where the owner answers it.
 pub fn validate_root(root: &str) -> Result<()> {
     let refuse = |why: &str| {
-        Err(Error::Refused(format!(
+        Err(Error::Catalog(format!(
             "catalog root {root:?} is not usable: {why}"
         )))
     };
@@ -533,13 +533,14 @@ mod catalog_tests {
     }
 
     #[test]
-    fn removing_an_entry_keeps_the_marks() {
+    fn removing_entries_keeps_the_marks() {
         let mut c = cat("/r", vec![entry("a"), entry("b")]).unwrap();
         c.record(Mark::plain("a", MarkKind::NotNeeded)).unwrap();
-        c.remove("a");
-        assert!(c.by_path("a").is_none());
-        assert!(c.by_path("b").is_some());
-        assert_eq!(c.marks().len(), 1);
+        let gone: std::collections::HashSet<&str> = ["a"].into_iter().collect();
+        let next = c.without(&gone);
+        assert!(next.by_path("a").is_none());
+        assert!(next.by_path("b").is_some());
+        assert_eq!(next.marks().len(), 1);
     }
 
     #[test]
