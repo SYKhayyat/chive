@@ -1024,6 +1024,7 @@ fn cmd_config_show(app: &App) -> Result<i32> {
 fn cmd_import(app: &App, from: Option<PathBuf>) -> Result<i32> {
     let path = from.unwrap_or_else(|| app.store.default_catalog_file());
     let catalog = catalog::toml::read(&path)?;
+    app.catalog_about_to_be_replaced("An import")?;
     let config = app.config()?;
     if let Some(note) = catalog::root_in_scope(&catalog.root, config.root_scope())? {
         eprintln!("note: {note}");

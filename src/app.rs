@@ -93,6 +93,21 @@ impl App {
         toml::read(&file)
     }
 
+    /// The catalog a command is about to write over, or `None` when there is
+    /// none. One that is there and cannot be read stops the command: it still
+    /// holds the owner's marks, and writing past it would take every one.
+    pub fn catalog_about_to_be_replaced(&self, command: &str) -> Result<Option<Catalog>> {
+        match self.load_catalog() {
+            Ok(c) => Ok(Some(c)),
+            Err(Error::MissingCatalog) => Ok(None),
+            Err(e) => Err(Error::Refused(format!(
+                "the catalog at {} cannot be read ({e}). {command} would replace it, and \
+                 every mark in it, with a new one. Repair or move the file, then try again",
+                self.store.default_catalog_file().display()
+            ))),
+        }
+    }
+
     pub fn save_catalog(&self, catalog: &Catalog) -> Result<()> {
         self.store.ensure()?;
         toml::write(catalog, &self.store.default_catalog_file())
@@ -102,19 +117,7 @@ impl App {
     /// re-applied.
     pub fn scan(&self, root: &Path, extra_ignore: &[String]) -> Result<ScanReport> {
         let root = canonical_scan_root(root)?;
-        let existing = match self.load_catalog() {
-            Ok(c) => Some(c),
-            Err(Error::MissingCatalog) => None,
-            // A catalog that is there and unreadable still holds the owner's
-            // marks. Scanning past it would write a fresh catalog over them.
-            Err(e) => {
-                return Err(Error::Refused(format!(
-                    "the catalog at {} cannot be read ({e}). A scan would replace it, and \
-                     every mark in it, with a new one. Repair or move the file, then scan again",
-                    self.store.default_catalog_file().display()
-                )));
-            }
-        };
+        let existing = self.catalog_about_to_be_replaced("A scan")?;
         if let Some(c) = &existing {
             let recorded = Path::new(&c.root);
             if recorded != root.as_path()
