@@ -7,8 +7,10 @@
 use std::path::{Path, PathBuf};
 
 mod a_declaration_outranks_what_chive_guesses_tests;
+mod a_file_in_the_way_is_replaced_as_the_policy_says_tests;
 mod a_home_directory_scan_finds_real_recipes_tests;
 mod a_recipe_resolves_on_the_machine_that_restores_tests;
+mod a_scan_says_what_it_could_not_record_tests;
 mod cli_tests;
 mod defects_that_lost_data_tests;
 mod fake_tools;
@@ -16,18 +18,22 @@ mod harness;
 mod holes_say_which_recipes_declined_tests;
 mod path_containment_tests;
 mod restore_plans_first_then_applies_tests;
+mod the_first_step_that_applies_decides_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
 
 const DECLARED: &[&str] = &[
     "a_declaration_outranks_what_chive_guesses_tests",
+    "a_file_in_the_way_is_replaced_as_the_policy_says_tests",
     "a_home_directory_scan_finds_real_recipes_tests",
     "a_recipe_resolves_on_the_machine_that_restores_tests",
+    "a_scan_says_what_it_could_not_record_tests",
     "cli_tests",
     "defects_that_lost_data_tests",
     "holes_say_which_recipes_declined_tests",
     "path_containment_tests",
     "restore_plans_first_then_applies_tests",
+    "the_first_step_that_applies_decides_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
 ];

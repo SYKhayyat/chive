@@ -22,15 +22,37 @@ pub enum Fate {
         steps: Vec<usize>,
         /// The file's directory is created first.
         writes_dest: bool,
-        /// A file is in the way and will be copied here before anything runs.
-        backup_to: Option<PathBuf>,
-        /// A file was in the way when the plan was made.
-        was_present: bool,
+        /// What happens, before anything runs, to a file that is in the way.
+        in_the_way: InTheWay,
     },
     /// A file is already there and the policy is to leave it alone.
     AlreadyHere,
     /// Nothing will be run for it, and this is why.
     Refused(String),
+}
+
+/// What chive does about a file occupying the place of one it is restoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTheWay {
+    Nothing,
+    /// Moved here and kept (`backup`).
+    KeptAt(PathBuf),
+    /// Moved here while the recipe runs, and removed once the file is back
+    /// (`overwrite`, for a recipe that will not write over an occupant).
+    AsideAt(PathBuf),
+    /// Left where it is: the command that restores the file replaces it
+    /// (`overwrite`, for a package manager or a checkout).
+    LeftForTheCommand,
+}
+
+impl InTheWay {
+    /// Where the occupant is moved before the first command, if it is.
+    fn moved_to(&self) -> Option<&Path> {
+        match self {
+            InTheWay::KeptAt(p) | InTheWay::AsideAt(p) => Some(p),
+            InTheWay::Nothing | InTheWay::LeftForTheCommand => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +109,20 @@ pub fn present(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-/// Where a file in the way is copied before it is replaced.
+/// Where a file in the way is kept under `backup`.
 pub fn backup_path(dest: &Path) -> PathBuf {
+    beside(dest, Overwrite::BACKUP_SUFFIX)
+}
+
+/// Where a file in the way waits under `overwrite` until the recipe has put
+/// the restored one in its place.
+fn aside_path(dest: &Path) -> PathBuf {
+    beside(dest, ".chive-replacing")
+}
+
+fn beside(dest: &Path, suffix: &str) -> PathBuf {
     let mut name = dest.as_os_str().to_os_string();
-    name.push(Overwrite::BACKUP_SUFFIX);
+    name.push(suffix);
     PathBuf::from(name)
 }
 
@@ -168,32 +200,23 @@ pub fn plan(
             continue;
         }
 
-        let was_present = present(&dest);
-        let mut backup_to = None;
-        if was_present {
-            match overwrite {
-                Overwrite::Refuse => {
-                    item(Fate::AlreadyHere);
-                    continue;
-                }
-                Overwrite::Backup | Overwrite::Overwrite => {
-                    if let Some(why) = leads_outside(&dest, root) {
-                        item(Fate::Refused(why));
-                        continue;
-                    }
-                }
+        let occupant = std::fs::symlink_metadata(&dest).ok();
+        if let Some(occupant) = &occupant {
+            if overwrite == Overwrite::Refuse {
+                item(Fate::AlreadyHere);
+                continue;
             }
-            if overwrite == Overwrite::Backup {
-                let backup = backup_path(&dest);
-                if present(&backup) {
-                    item(Fate::Refused(format!(
-                        "a backup from an earlier restore is still at {}; replacing it would \
-                         lose the only copy of what was there before. Move it, then restore again",
-                        backup.display()
-                    )));
-                    continue;
-                }
-                backup_to = Some(backup);
+            if let Some(why) = leads_outside(&dest, root) {
+                item(Fate::Refused(why));
+                continue;
+            }
+            if occupant.is_dir() {
+                item(Fate::Refused(format!(
+                    "a directory is in the way at {}; chive replaces a file or a link, \
+                     never a directory",
+                    dest.display()
+                )));
+                continue;
             }
         }
 
@@ -202,28 +225,64 @@ pub fn plan(
             root,
             dest: &dest,
         };
-        match library.resolve(call, entry.decided_by, &place, machine) {
-            Err(why) => item(Fate::Refused(format!("{}: {why}", call.recipe))),
-            Ok(resolved) => {
-                let indices = resolved
-                    .steps
-                    .into_iter()
-                    .map(|command| {
-                        *step_index.entry(command.clone()).or_insert_with(|| {
-                            steps.push(command);
-                            steps.len() - 1
-                        })
-                    })
-                    .collect();
-                item(Fate::Run {
-                    via: resolved.via,
-                    steps: indices,
-                    writes_dest: resolved.writes_dest,
-                    backup_to,
-                    was_present,
-                });
+        let resolved = match library.resolve(call, entry.decided_by, &place, machine) {
+            Err(why) => {
+                item(Fate::Refused(format!("{}: {why}", call.recipe)));
+                continue;
             }
+            Ok(resolved) => resolved,
+        };
+
+        let in_the_way = match (&occupant, overwrite) {
+            (None, _) | (Some(_), Overwrite::Refuse) => InTheWay::Nothing,
+            (Some(_), Overwrite::Backup) => InTheWay::KeptAt(backup_path(&dest)),
+            // A command that writes `{dest}` itself may refuse to write over
+            // what is there (`ln -s`), and any command writes *through* a link
+            // rather than replacing it. Either way chive has to make the room.
+            (Some(occupant), Overwrite::Overwrite)
+                if resolved.writes_dest || occupant.file_type().is_symlink() =>
+            {
+                InTheWay::AsideAt(aside_path(&dest))
+            }
+            (Some(_), Overwrite::Overwrite) => InTheWay::LeftForTheCommand,
+        };
+        match &in_the_way {
+            InTheWay::KeptAt(backup) if present(backup) => {
+                item(Fate::Refused(format!(
+                    "a backup from an earlier restore is still at {}; replacing it would \
+                     lose the only copy of what was there before. Move it, then restore again",
+                    backup.display()
+                )));
+                continue;
+            }
+            InTheWay::AsideAt(aside) if present(aside) => {
+                item(Fate::Refused(format!(
+                    "{} is left over from an earlier restore that did not finish; it is \
+                     what used to be at {}. Move it, then restore again",
+                    aside.display(),
+                    dest.display()
+                )));
+                continue;
+            }
+            _ => {}
         }
+
+        let indices = resolved
+            .steps
+            .into_iter()
+            .map(|command| {
+                *step_index.entry(command.clone()).or_insert_with(|| {
+                    steps.push(command);
+                    steps.len() - 1
+                })
+            })
+            .collect();
+        item(Fate::Run {
+            via: resolved.via,
+            steps: indices,
+            writes_dest: resolved.writes_dest,
+            in_the_way,
+        });
     }
     Plan {
         root: root.to_path_buf(),
@@ -269,40 +328,45 @@ pub fn apply(
     announce: &mut dyn FnMut(&[String]),
 ) -> Vec<(String, Outcome)> {
     let mut failed: HashMap<usize, String> = HashMap::new();
+    // The items whose place chive emptied, and where the occupant went.
+    let mut moved: HashMap<usize, &Path> = HashMap::new();
 
     // Everything chive does to make room happens before the first command, so
     // a refusal here leaves no recipe half-run.
     for (i, item) in plan.items.iter().enumerate() {
         let Fate::Run {
             writes_dest,
-            backup_to,
+            in_the_way,
             ..
         } = &item.fate
         else {
             continue;
         };
-        if let Some(backup) = backup_to {
-            if present(backup) {
+        if let Some(to) = in_the_way.moved_to() {
+            if present(to) {
                 failed.insert(
                     i,
                     format!(
-                        "a backup appeared at {} after the plan was made",
-                        backup.display()
+                        "something appeared at {} after the plan was made",
+                        to.display()
                     ),
                 );
                 continue;
             }
-            if let Err(e) = std::fs::copy(&item.dest, backup) {
+            // A rename, not a copy: a link in the way stays the link it was,
+            // and nothing the recipe does can write through it.
+            if let Err(e) = std::fs::rename(&item.dest, to) {
                 failed.insert(
                     i,
                     format!(
-                        "could not back up {} to {}: {e}",
+                        "could not move {} aside to {}: {e}",
                         item.dest.display(),
-                        backup.display()
+                        to.display()
                     ),
                 );
                 continue;
             }
+            moved.insert(i, to);
         }
         let made = match item.dest.parent() {
             Some(parent) if *writes_dest => std::fs::create_dir_all(parent)
@@ -331,18 +395,19 @@ pub fn apply(
         }
         // An earlier step can restore more than it was asked for: one clone
         // brings every file of a repository. A step that says it is only for a
-        // file still missing has nothing left to do then. A file that was in
-        // the way from the start is not "restored" by still being there.
+        // file still missing has nothing left to do then. A file left in place
+        // for the command to replace is not "restored" by still being there.
         let nothing_left = command.if_still_missing
             && users.iter().all(|i| {
                 let item = &plan.items[*i];
-                matches!(
+                let left_in_place = matches!(
                     item.fate,
                     Fate::Run {
-                        was_present: false,
+                        in_the_way: InTheWay::LeftForTheCommand,
                         ..
                     }
-                ) && present(&item.dest)
+                );
+                !left_in_place && present(&item.dest)
             });
         if nothing_left {
             continue;
@@ -367,18 +432,54 @@ pub fn apply(
             let outcome = match &item.fate {
                 Fate::AlreadyHere => Outcome::AlreadyHere,
                 Fate::Refused(why) => Outcome::Refused(why.clone()),
-                Fate::Run { .. } => match failed.remove(&i) {
-                    Some(why) => Outcome::Failed(why),
-                    None if present(&item.dest) => Outcome::Restored,
-                    None => Outcome::Failed(format!(
-                        "the commands succeeded, but nothing is at {}",
-                        item.dest.display()
-                    )),
-                },
+                Fate::Run { in_the_way, .. } => {
+                    let problem = match failed.remove(&i) {
+                        Some(why) => Some(why),
+                        None if present(&item.dest) => None,
+                        None => Some(format!(
+                            "the commands succeeded, but nothing is at {}",
+                            item.dest.display()
+                        )),
+                    };
+                    let aside = moved.get(&i).copied();
+                    match (problem, aside) {
+                        (None, Some(aside)) if matches!(in_the_way, InTheWay::AsideAt(_)) => {
+                            match std::fs::remove_file(aside) {
+                                Ok(()) => Outcome::Restored,
+                                Err(e) => Outcome::Failed(format!(
+                                    "the file is restored, but what it replaced could not \
+                                     be removed from {}: {e}",
+                                    aside.display()
+                                )),
+                            }
+                        }
+                        (None, _) => Outcome::Restored,
+                        (Some(why), Some(aside)) => {
+                            Outcome::Failed(format!("{why}{}", put_back(aside, &item.dest)))
+                        }
+                        (Some(why), None) => Outcome::Failed(why),
+                    }
+                }
             };
             (item.path.clone(), outcome)
         })
         .collect()
+}
+
+/// Undo making room for a restore that failed, and say what was done. The
+/// occupant goes back only into an empty place: whatever a failed command left
+/// there is not chive's to delete.
+fn put_back(aside: &Path, dest: &Path) -> String {
+    if present(dest) {
+        return format!("; what was there before is at {}", aside.display());
+    }
+    match std::fs::rename(aside, dest) {
+        Ok(()) => String::new(),
+        Err(e) => format!(
+            "; what was there before is at {} and could not be put back: {e}",
+            aside.display()
+        ),
+    }
 }
 
 fn describe_failure(argv: &[String], stderr: &str, code: Option<i32>) -> String {
@@ -642,14 +743,20 @@ steps = [
     }
 
     #[test]
-    fn backup_copies_the_file_in_the_way_first_and_never_over_an_earlier_backup() {
+    fn backup_keeps_the_file_in_the_way_and_never_over_an_earlier_backup() {
         let m = fresh_machine();
         let dest = m.root.join("a.txt");
         std::fs::write(&dest, "ORIGINAL").unwrap();
         let c = catalog(vec![command("a.txt", "echo new > '{dest}'")]);
 
         let p = plan_on(&c, &m.root, &ALL, Overwrite::Backup);
-        let mock = Mock::default();
+        let mut mock = Mock::default();
+        let writes = dest.clone();
+        mock.on_run(move |_| {
+            assert!(!writes.exists(), "the place is empty when the command runs");
+            std::fs::write(&writes, "new").unwrap();
+            None
+        });
         assert_eq!(run(&p, &mock)[0].1, Outcome::Restored);
         assert_eq!(
             std::fs::read_to_string(backup_path(&dest)).unwrap(),
@@ -681,6 +788,48 @@ steps = [
         run(&p, &mock);
         assert_eq!(mock.recorded().len(), 1);
         assert!(!backup_path(&m.root.join("a.txt")).exists());
+    }
+
+    #[test]
+    fn a_command_that_fails_leaves_the_file_that_was_in_the_way_where_it_was() {
+        for policy in [Overwrite::Backup, Overwrite::Overwrite] {
+            let m = fresh_machine();
+            let dest = m.root.join("a.txt");
+            std::fs::write(&dest, "ORIGINAL").unwrap();
+            let c = catalog(vec![command("a.txt", "echo new > '{dest}'")]);
+            let p = plan_on(&c, &m.root, &ALL, policy);
+            let mut mock = Mock::default();
+            mock.on_run(|_| Some(Output::failed(1, "no")));
+            assert!(matches!(run(&p, &mock)[0].1, Outcome::Failed(_)));
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ORIGINAL");
+            let left: Vec<_> = std::fs::read_dir(&m.root).unwrap().flatten().collect();
+            assert_eq!(left.len(), 1, "{policy:?}: nothing is left beside it");
+        }
+    }
+
+    #[test]
+    fn what_a_failed_command_left_behind_is_not_deleted_to_put_the_old_file_back() {
+        let m = fresh_machine();
+        let dest = m.root.join("a.txt");
+        std::fs::write(&dest, "ORIGINAL").unwrap();
+        let c = catalog(vec![command("a.txt", "echo new > '{dest}'")]);
+        let p = plan_on(&c, &m.root, &ALL, Overwrite::Overwrite);
+        let mut mock = Mock::default();
+        let writes = dest.clone();
+        mock.on_run(move |_| {
+            std::fs::write(&writes, "HALF").unwrap();
+            Some(Output::failed(1, "no"))
+        });
+        let outcome = run(&p, &mock).remove(0).1;
+        let Outcome::Failed(why) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(why.contains("what was there before is at"), "{why}");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "HALF");
+        assert_eq!(
+            std::fs::read_to_string(aside_path(&dest)).unwrap(),
+            "ORIGINAL"
+        );
     }
 
     #[test]

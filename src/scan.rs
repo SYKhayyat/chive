@@ -15,13 +15,30 @@ use std::path::{Path, PathBuf};
 
 use walkdir::{DirEntry, WalkDir};
 
+use crate::catalog::escape_reason;
 use crate::config::Config;
 use crate::error::Result;
 use crate::library::Library;
 use crate::mark::{Mark, MarkKind, MarkLog};
-use crate::model::{DecidedBy, Decision, FileEntry, Seen, State, classify};
+use crate::model::{DecidedBy, Decision, FileEntry, RecipeCall, Seen, State, classify};
 use crate::probe::{Asked, Ladder, dead};
 use crate::rules::{self, Rules};
+
+/// Something a scan met, or was told about, and could not put in the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrecorded {
+    /// As a person would name it: relative to the scan root where it has such
+    /// a name, the full path where it does not.
+    pub path: String,
+    pub why: String,
+}
+
+/// What a scan produced: the entries, and everything it has to own up to.
+#[derive(Debug, Default)]
+pub struct Scanned {
+    pub files: Vec<FileEntry>,
+    pub unrecorded: Vec<Unrecorded>,
+}
 
 pub struct Scanner<'a> {
     library: &'a Library,
@@ -58,39 +75,79 @@ impl<'a> Scanner<'a> {
     /// One entry per file under `root`, plus one for every path the owner has
     /// spoken for — by mark or by declaration — that the walk did not reach.
     /// A recipe for a file that is not here yet is how a new machine is planned.
-    pub fn scan(&self, root: &Path, marks: &MarkLog) -> Result<Vec<FileEntry>> {
+    pub fn scan(&self, root: &Path, marks: &MarkLog) -> Result<Scanned> {
         let governing = marks.governing();
-        let mut out = Vec::new();
+        let mut out = Scanned::default();
         let mut walked = std::collections::HashSet::new();
         let walker = WalkDir::new(root)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| self.include(e));
-        for entry in walker.flatten() {
+        for entry in walker {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    out.unrecorded.push(Unrecorded {
+                        path: e
+                            .path()
+                            .map(|p| shown(root, p))
+                            .unwrap_or_else(|| root.display().to_string()),
+                        why: match e.io_error() {
+                            Some(io) => format!("could not be read: {io}"),
+                            None => format!("could not be read: {e}"),
+                        },
+                    });
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
                 continue;
             }
-            let rel = relative(root, entry.path());
+            let rel = match relative(root, entry.path()) {
+                Ok(rel) => rel,
+                Err(why) => {
+                    out.unrecorded.push(Unrecorded {
+                        path: shown(root, entry.path()),
+                        why,
+                    });
+                    continue;
+                }
+            };
             if let Some(e) = self.entry_for(root, &rel, governing.get(rel.as_str()).copied())? {
-                out.push(e);
+                out.files.push(e);
             }
             walked.insert(rel);
         }
         let spoken_for = governing
-            .keys()
-            .copied()
-            .chain(self.library.bindings().keys().map(String::as_str));
-        for path in spoken_for {
+            .iter()
+            .filter(|(_, mark)| mark.mark != MarkKind::Unmarked)
+            .map(|(path, _)| (*path, "marked"))
+            .chain(
+                self.library
+                    .bindings()
+                    .keys()
+                    .map(|path| (path.as_str(), "declared")),
+            );
+        for (path, how) in spoken_for {
             if walked.contains(path) {
                 continue;
             }
-            if let Some(e) = self.entry_for(root, path, governing.get(path).copied())? {
-                out.push(e);
+            if let Some(why) = self.never_cataloged(root, path) {
+                out.unrecorded.push(Unrecorded {
+                    path: path.to_string(),
+                    why: format!("{how}, but it is {why}, which is never cataloged"),
+                });
+            } else if let Some(e) = self.entry_for(root, path, governing.get(path).copied())? {
+                out.files.push(e);
             }
             walked.insert(path.to_string());
         }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out.files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+
+    fn never_cataloged(&self, root: &Path, rel: &str) -> Option<String> {
+        never_cataloged(self.config, self.extra_ignore, self.skip_dirs, root, rel)
     }
 
     /// What one path is, right now. `None` when it is not on this machine and
@@ -104,6 +161,9 @@ impl<'a> Scanner<'a> {
         rel: &str,
         mark: Option<&Mark>,
     ) -> Result<Option<FileEntry>> {
+        if self.never_cataloged(root, rel).is_some() {
+            return Ok(None);
+        }
         let abs = root.join(rel);
         let seen = see(&abs);
         let category = classify(rel);
@@ -124,6 +184,17 @@ impl<'a> Scanner<'a> {
             return Ok(Some(entry(decision, DecidedBy::Owner)));
         }
 
+        let declared = self.library.bindings().get(rel);
+        if !seen.present && declared.is_none() {
+            return Ok(None);
+        }
+        let declared = declared.map(|b| (b.call.clone(), DecidedBy::Declaration));
+        let backed_up = |(call, decided_by): (RecipeCall, DecidedBy)| {
+            let mut e = entry(Decision::BackedUp(call.clone()), decided_by);
+            e.category = category.or(self.library.recipe(&call.recipe).and_then(|r| r.category));
+            e
+        };
+
         let asked = if seen.present {
             self.ladder.ask(&abs)
         } else {
@@ -132,20 +203,17 @@ impl<'a> Scanner<'a> {
 
         let facts = rules::facts_for(&abs, rel, seen.size, asked.package());
         if let Some((state, _rule)) = self.rules.evaluate(&facts)? {
-            // A rule cannot say how, so its "backed-up" is a hole of the
-            // owner's until a recipe is marked or declared.
-            let decision = match state {
-                State::NotNeeded => Decision::NotNeeded,
-                State::BackedUp | State::NeedsBackup => Decision::hole(),
-            };
-            return Ok(Some(entry(decision, DecidedBy::Rule)));
+            return Ok(Some(match (state, declared) {
+                (State::NotNeeded, _) => entry(Decision::NotNeeded, DecidedBy::Rule),
+                // A rule cannot say how. Its "backed-up" is a hole of the
+                // owner's until a declaration, or a mark, does.
+                (State::BackedUp, Some(declared)) => backed_up(declared),
+                (State::BackedUp | State::NeedsBackup, _) => {
+                    entry(Decision::hole(), DecidedBy::Rule)
+                }
+            }));
         }
 
-        let declared = self
-            .library
-            .bindings()
-            .get(rel)
-            .map(|b| (b.call.clone(), DecidedBy::Declaration));
         let guessed = asked.claim.clone().map(|c| (c, DecidedBy::Chive));
         let guess_first = mark.is_some_and(|m| m.mark == MarkKind::GuessFirst);
         let recipe = if guess_first {
@@ -153,15 +221,10 @@ impl<'a> Scanner<'a> {
         } else {
             declared.or(guessed)
         };
-        if let Some((call, decided_by)) = recipe {
-            let mut e = entry(Decision::BackedUp(call.clone()), decided_by);
-            e.category = category.or(self.library.recipe(&call.recipe).and_then(|r| r.category));
-            return Ok(Some(e));
+        if let Some(recipe) = recipe {
+            return Ok(Some(backed_up(recipe)));
         }
 
-        if !seen.present {
-            return Ok(None);
-        }
         if dead::is_dangling_link(&abs) {
             return Ok(Some(entry(Decision::NotNeeded, DecidedBy::Chive)));
         }
@@ -180,9 +243,41 @@ impl<'a> Scanner<'a> {
         if self.skip_dirs.iter().any(|d| entry.path().starts_with(d)) {
             return false;
         }
-        let name = entry.file_name().to_string_lossy();
-        !(self.config.is_ignored(&name) || self.extra_ignore.iter().any(|i| *i == name))
+        // The ignore list is about what is inside the scanned directory. The
+        // directory the owner named is scanned whatever it is called.
+        entry.depth() == 0
+            || !is_ignored_name(
+                self.config,
+                self.extra_ignore,
+                &entry.file_name().to_string_lossy(),
+            )
     }
+}
+
+/// Why `rel` is never cataloged whoever speaks for it, or `None`: it is inside
+/// one of `skip_dirs` (chive's own store), or inside a directory the ignore
+/// list names.
+pub fn never_cataloged(
+    config: &Config,
+    extra_ignore: &[String],
+    skip_dirs: &[PathBuf],
+    root: &Path,
+    rel: &str,
+) -> Option<String> {
+    let abs = root.join(rel);
+    if skip_dirs.iter().any(|d| abs.starts_with(d)) {
+        return Some("inside chive's own store".to_string());
+    }
+    let mut directories: Vec<&str> = rel.split('/').collect();
+    directories.pop();
+    directories
+        .into_iter()
+        .find(|name| is_ignored_name(config, extra_ignore, name))
+        .map(|name| format!("inside an ignored directory (`{name}`)"))
+}
+
+fn is_ignored_name(config: &Config, extra_ignore: &[String], name: &str) -> bool {
+    config.is_ignored(name) || extra_ignore.iter().any(|i| i == name)
 }
 
 fn see(abs: &Path) -> Seen {
@@ -199,12 +294,40 @@ fn see(abs: &Path) -> Seen {
     }
 }
 
-/// A file's catalog path: relative to `root`, `/`-separated on every platform.
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+/// A file's catalog path: relative to `root` and `/`-separated, or why the
+/// catalog cannot hold it.
+///
+/// A backslash is a separator only where the platform says so. On Unix it is a
+/// character in a name, and turning it into `/` would record a different file.
+fn relative(root: &Path, path: &Path) -> std::result::Result<String, String> {
+    let below = path.strip_prefix(root).unwrap_or(path);
+    let Some(text) = below.to_str() else {
+        return Err("its name is not valid UTF-8, and the catalog is text".to_string());
+    };
+    let rel = if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_string()
+    };
+    if rel.contains('\\') {
+        return Err(
+            "the catalog cannot hold a name with a backslash in it: on another machine it \
+             would read as a path separator"
+                .to_string(),
+        );
+    }
+    match escape_reason(&rel) {
+        Some(why) => Err(format!("the catalog cannot hold this path: {why}")),
+        None => Ok(rel),
+    }
+}
+
+/// A path as the owner would recognise it in a message.
+fn shown(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(below) if !below.as_os_str().is_empty() => below.to_string_lossy().into_owned(),
+        _ => path.to_string_lossy().into_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -276,6 +399,7 @@ mod scan_tests {
             )
             .scan(&self.root, marks)
             .unwrap()
+            .files
         }
     }
 
@@ -582,7 +706,8 @@ install = ["pm-install", "{package}"]
             &skip,
         )
         .scan(&fx.root, &MarkLog::default())
-        .unwrap();
+        .unwrap()
+        .files;
         let paths: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["work/store/notes.md"]);
     }

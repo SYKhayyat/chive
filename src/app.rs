@@ -11,8 +11,15 @@ use crate::error::{Error, Result};
 use crate::library::{self, Library, Machine, Os};
 use crate::probe::Ladder;
 use crate::runner::{Real, Runner};
-use crate::scan::Scanner;
+use crate::scan::{Scanner, Unrecorded};
 use crate::store::Store;
+
+/// A finished scan: the catalog (not yet saved), and what could not go in it.
+#[derive(Debug)]
+pub struct ScanReport {
+    pub catalog: Catalog,
+    pub unrecorded: Vec<Unrecorded>,
+}
 
 pub struct App {
     pub store: Store,
@@ -91,9 +98,9 @@ impl App {
         toml::write(catalog, &self.store.default_catalog_file())
     }
 
-    /// Scan `root` and return the catalog (not yet saved), with the owner's
-    /// marks from the existing catalog read and re-applied.
-    pub fn scan(&self, root: &Path, extra_ignore: &[String]) -> Result<Catalog> {
+    /// Scan `root`, with the owner's marks from the existing catalog read and
+    /// re-applied.
+    pub fn scan(&self, root: &Path, extra_ignore: &[String]) -> Result<ScanReport> {
         let root = canonical_scan_root(root)?;
         let existing = match self.load_catalog() {
             Ok(c) => Some(c),
@@ -138,10 +145,7 @@ impl App {
             home.as_deref(),
             Os::current(),
         )?;
-        // The store usually sits inside the home being scanned; cataloging it
-        // would make the archive describe itself.
-        let skip_dirs =
-            [std::fs::canonicalize(&self.store.dir).unwrap_or_else(|_| self.store.dir.clone())];
+        let skip_dirs = self.never_cataloged_dirs();
         let scanner = Scanner::new(
             &library,
             ladder,
@@ -150,20 +154,46 @@ impl App {
             extra_ignore,
             &skip_dirs,
         );
-        let files = scanner.scan(&root, &marks)?;
-        Catalog::new(
-            root.to_string_lossy().into_owned(),
-            chrono::Utc::now().to_rfc3339(),
-            hostname(),
-            files,
-            marks,
-        )
+        let scanned = scanner.scan(&root, &marks)?;
+        Ok(ScanReport {
+            catalog: Catalog::new(
+                root.to_string_lossy().into_owned(),
+                chrono::Utc::now().to_rfc3339(),
+                hostname(),
+                scanned.files,
+                marks,
+            )?,
+            unrecorded: scanned.unrecorded,
+        })
     }
 
-    /// Re-decide one path against the marks and the evidence as they are now,
-    /// and return the catalog with that entry replaced (or dropped, when the
+    /// The store usually sits inside the home being scanned; cataloging it
+    /// would make the archive describe itself.
+    fn never_cataloged_dirs(&self) -> [PathBuf; 1] {
+        [real_path(&self.store.dir)]
+    }
+
+    /// Why a path of this catalog is never cataloged whoever speaks for it, or
+    /// `None`. A verb asks before recording a mark that could have no effect.
+    pub fn never_cataloged(&self, catalog: &Catalog, rel: &str) -> Result<Option<String>> {
+        Ok(crate::scan::never_cataloged(
+            &self.config()?,
+            &[],
+            &self.never_cataloged_dirs(),
+            Path::new(&catalog.root),
+            rel,
+        ))
+    }
+
+    /// Re-decide each path against the marks and the evidence as they are now,
+    /// and return the catalog with those entries replaced (or dropped, where a
     /// path is not here and nobody speaks for it).
-    pub fn rederive(&self, catalog: &Catalog, library: &Library, rel: &str) -> Result<Catalog> {
+    pub fn rederive(
+        &self,
+        catalog: &Catalog,
+        library: &Library,
+        paths: &[&str],
+    ) -> Result<Catalog> {
         let root = PathBuf::from(&catalog.root);
         let config = self.config()?;
         let home = resolved_home();
@@ -174,11 +204,21 @@ impl App {
             home.as_deref(),
             Os::current(),
         )?;
-        let scanner = Scanner::new(library, ladder, &config, config.compile_rules()?, &[], &[]);
+        let skip_dirs = self.never_cataloged_dirs();
+        let scanner = Scanner::new(
+            library,
+            ladder,
+            &config,
+            config.compile_rules()?,
+            &[],
+            &skip_dirs,
+        );
         let mut next = catalog.clone();
-        match scanner.entry_for(&root, rel, catalog.marks().latest(rel))? {
-            Some(entry) => next.upsert(entry)?,
-            None => next.remove(rel),
+        for rel in paths {
+            match scanner.entry_for(&root, rel, catalog.marks().latest(rel))? {
+                Some(entry) => next.upsert(entry)?,
+                None => next.remove(rel),
+            }
         }
         Ok(next)
     }
@@ -197,13 +237,20 @@ fn resolved_home() -> Option<PathBuf> {
 /// must refuse: it would otherwise scan as an empty catalog and replace a real
 /// one.
 fn canonical_scan_root(root: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(root).map_err(|e| {
+    let resolved = std::fs::canonicalize(root).map_err(|e| {
         Error::Refused(format!(
             "cannot scan {}: {e}; an unresolvable root would scan as an empty \
              catalog and overwrite the existing one, and that catalog is the archive",
             root.display()
         ))
-    })
+    })?;
+    if !resolved.is_dir() {
+        return Err(Error::Refused(format!(
+            "cannot scan {}: it is not a directory. Scan the directory that holds it",
+            root.display()
+        )));
+    }
+    Ok(resolved)
 }
 
 /// The machine's name, asked of the kernel: `$HOSTNAME` is exported by
@@ -266,7 +313,7 @@ mod app_tests {
     fn save_then_load_round_trips() {
         let fx = fixture();
         std::fs::write(fx.home.join("notes.md"), "x").unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         fx.app.save_catalog(&c).unwrap();
         assert_eq!(fx.app.load_catalog().unwrap(), c);
     }
@@ -281,7 +328,7 @@ mod app_tests {
     fn a_scan_records_the_resolved_root_and_what_it_found() {
         let fx = fixture();
         std::fs::write(fx.home.join("notes.md"), "x").unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         assert_eq!(
             c.root,
             fx.home.canonicalize().unwrap().to_string_lossy(),
@@ -296,12 +343,12 @@ mod app_tests {
     fn a_scan_re_applies_the_marks_it_read() {
         let fx = fixture();
         std::fs::write(fx.home.join("junk.nef"), "x").unwrap();
-        let mut first = fx.app.scan(&fx.home, &[]).unwrap();
+        let mut first = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         first
             .record(Mark::plain("junk.nef", MarkKind::NotNeeded))
             .unwrap();
         fx.app.save_catalog(&first).unwrap();
-        let second = fx.app.scan(&fx.home, &[]).unwrap();
+        let second = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         let e = second.by_path("junk.nef").unwrap();
         assert_eq!(e.state(), State::NotNeeded);
         assert_eq!(e.decided_by, DecidedBy::Owner);
@@ -327,7 +374,7 @@ mod app_tests {
     fn a_scan_of_a_different_tree_or_of_nothing_is_refused() {
         let fx = fixture();
         std::fs::create_dir_all(fx.home.join("sub")).unwrap();
-        let c = fx.app.scan(&fx.home, &[]).unwrap();
+        let c = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         fx.app.save_catalog(&c).unwrap();
         assert!(matches!(
             fx.app.scan(&fx.home.join("sub"), &[]),
@@ -349,7 +396,7 @@ mod app_tests {
         std::fs::write(store.config_file(), "").unwrap();
         std::fs::write(home.join("mine"), "x").unwrap();
         let app = App::with_runner(store, Box::new(Mock::default()), Vec::new());
-        let c = app.scan(&home, &[]).unwrap();
+        let c = app.scan(&home, &[]).unwrap().catalog;
         let paths: Vec<_> = c.files().iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["mine"]);
     }
@@ -358,7 +405,7 @@ mod app_tests {
     fn rederiving_a_path_agrees_with_a_rescan() {
         let fx = fixture();
         std::fs::write(fx.home.join("here"), "x").unwrap();
-        let scanned = fx.app.scan(&fx.home, &[]).unwrap();
+        let scanned = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         let library = Library::builtin().unwrap();
         let mut marks = MarkLog::default();
         for m in [
@@ -377,10 +424,10 @@ mod app_tests {
         )
         .unwrap();
         for path in ["here", "absent", "released"] {
-            marked = fx.app.rederive(&marked, &library, path).unwrap();
+            marked = fx.app.rederive(&marked, &library, &[path]).unwrap();
         }
         fx.app.save_catalog(&marked).unwrap();
-        let rescanned = fx.app.scan(&fx.home, &[]).unwrap();
+        let rescanned = fx.app.scan(&fx.home, &[]).unwrap().catalog;
         assert_eq!(rescanned.files(), marked.files());
         assert!(marked.by_path("released").is_none());
         assert!(!marked.by_path("absent").unwrap().seen.present);

@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::library::{self, Library, Os, call_mismatch, os_matches};
 use crate::mark::{Mark, MarkKind};
 use crate::model::{DecidedBy, RecipeCall, State};
-use crate::restore::{self, Fate, Outcome, Plan};
+use crate::restore::{self, Fate, InTheWay, Outcome, Plan};
 use crate::store::Store;
 
 /// chive — know, for every file on a machine, whether it is backed up, and
@@ -234,7 +234,8 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
 }
 
 fn cmd_scan(app: &App, root: &Path, ignore: &[String], to: Option<PathBuf>) -> Result<i32> {
-    let catalog = app.scan(root, ignore)?;
+    let report = app.scan(root, ignore)?;
+    let catalog = report.catalog;
     app.save_catalog(&catalog)?;
     if let Some(dest) = to {
         catalog::toml::write(&catalog, &dest)?;
@@ -266,6 +267,22 @@ fn cmd_scan(app: &App, root: &Path, ignore: &[String], to: Option<PathBuf>) -> R
         thousands(count(State::NotNeeded, Some(DecidedBy::Rule))),
         thousands(count(State::NotNeeded, Some(DecidedBy::Chive))),
     );
+    if !report.unrecorded.is_empty() {
+        const SHOWN: usize = 20;
+        eprintln!(
+            "not recorded: {} path(s) this scan could not put in the catalog",
+            thousands(report.unrecorded.len())
+        );
+        for u in report.unrecorded.iter().take(SHOWN) {
+            eprintln!("  {} — {}", u.path, u.why);
+        }
+        if report.unrecorded.len() > SHOWN {
+            eprintln!(
+                "  ... and {} more",
+                thousands(report.unrecorded.len() - SHOWN)
+            );
+        }
+    }
     Ok(0)
 }
 
@@ -491,8 +508,15 @@ fn cmd_unmark(app: &App, path: &str) -> Result<i32> {
 fn record(app: &App, library: &Library, mark: Mark) -> Result<Catalog> {
     let path = mark.path.clone();
     let mut catalog = app.load_catalog()?;
+    catalog::validate_path(&path)?;
+    if let Some(why) = app.never_cataloged(&catalog, &path)? {
+        return Err(Error::Refused(format!(
+            "{path} is {why}, which chive never catalogs; a mark there would change \
+             nothing, so none was recorded"
+        )));
+    }
     catalog.record(mark)?;
-    let catalog = app.rederive(&catalog, library, &path)?;
+    let catalog = app.rederive(&catalog, library, &[&path])?;
     app.save_catalog(&catalog)?;
     Ok(catalog)
 }
@@ -700,35 +724,24 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
             i += 1;
         }
     }
-    let displaced: Vec<_> = plan
-        .to_run()
-        .filter_map(|i| match &i.fate {
-            Fate::Run {
-                backup_to: Some(b), ..
-            } => Some((i, b)),
+    let in_the_way = |wanted: fn(&InTheWay) -> bool| {
+        plan.to_run().filter_map(move |item| match &item.fate {
+            Fate::Run { in_the_way, .. } if wanted(in_the_way) => Some((item, in_the_way)),
             _ => None,
         })
-        .collect();
-    if !displaced.is_empty() {
+    };
+    let kept: Vec<_> = in_the_way(|w| matches!(w, InTheWay::KeptAt(_))).collect();
+    if !kept.is_empty() {
         println!();
         println!("Files in the way, copied aside first:");
-        for (item, backup) in displaced {
-            println!("  {} -> {}", item.dest.display(), backup.display());
+        for (item, way) in kept {
+            if let InTheWay::KeptAt(backup) = way {
+                println!("  {} -> {}", item.dest.display(), backup.display());
+            }
         }
     }
-    let replaced = plan
-        .to_run()
-        .filter(|i| {
-            matches!(
-                i.fate,
-                Fate::Run {
-                    was_present: true,
-                    backup_to: None,
-                    ..
-                }
-            )
-        })
-        .count();
+    let replaced =
+        in_the_way(|w| matches!(w, InTheWay::AsideAt(_) | InTheWay::LeftForTheCommand)).count();
     if replaced > 0 {
         println!();
         println!(
@@ -743,11 +756,7 @@ fn print_plan(plan: &Plan, catalog: &Catalog, overwrite: Overwrite, holes: Optio
         println!(
             "Already here, left alone: {} (policy.restore.overwrite = \"{}\")",
             thousands(here.len()),
-            match overwrite {
-                Overwrite::Refuse => "refuse",
-                Overwrite::Backup => "backup",
-                Overwrite::Overwrite => "overwrite",
-            }
+            overwrite.as_str()
         );
         for item in here.iter().take(10) {
             println!("  {}", item.path);
@@ -829,9 +838,12 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
             return Ok(0);
         }
     }
+    // Read before anything is removed: a library that cannot be loaded must
+    // stop the command while the catalog still matches the disk.
+    let library = app.library(&app.config()?)?;
     let (gone, failed) = clean::execute(&plan);
-    let gone_set = gone.iter().map(String::as_str).collect();
-    app.save_catalog(&catalog.without(&gone_set))?;
+    let gone_paths: Vec<&str> = gone.iter().map(String::as_str).collect();
+    app.save_catalog(&app.rederive(&catalog, &library, &gone_paths)?)?;
     println!("removed {} file(s)", gone.len());
     for (rel, why) in &failed {
         println!("failed:  {rel} — {why}");
@@ -968,12 +980,18 @@ fn cmd_config_show(app: &App) -> Result<i32> {
         }
     );
     println!();
-    println!("policy.restore.overwrite = {:?}", config.overwrite());
+    println!(
+        "policy.restore.overwrite = \"{}\"",
+        config.overwrite().as_str()
+    );
     println!("   refuse    leave a file that is already there alone");
     println!("   backup    copy it to <dest>.chive-backup, then replace it");
     println!("   overwrite replace it without asking");
     println!();
-    println!("policy.catalog.root_scope = {:?}", config.root_scope());
+    println!(
+        "policy.catalog.root_scope = \"{}\"",
+        config.root_scope().as_str()
+    );
     println!("   home-only refuse a catalog root outside your home");
     println!("   warn      accept it and name it (default)");
     println!("   any       accept anything, silently");
