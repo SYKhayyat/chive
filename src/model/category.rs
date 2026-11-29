@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// What a file *is*, decided from its extension.
 ///
 /// A category is flavor only: it never implies restorability. An `.md` file
-/// with no recipe is an orphaned document, not something chive can rebuild.
+/// with no recipe is a hole, not something chive can rebuild.
 ///
 /// Storage-wise the category is a string, so the taxonomy can grow without a
 /// schema change (see decision D7).

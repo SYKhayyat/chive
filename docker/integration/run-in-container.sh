@@ -2,40 +2,35 @@
 # The real-world scenario, run *inside* a disposable distro container as the
 # root user — a human using chive on a real machine with a real package manager.
 #
-# Arguments: $1 = backend ("dpkg"|"pacman"|"rpm"|"apk"|"xbps"), $2 = expected
-# jq reinstall recipe (so the run.sh driver keeps the recipe table in one file,
-# or pass them on the command line when driving docker directly).
+# Argument: $1 = the package manager this image has ("dpkg"|"pacman"|"rpm"|
+# "apk"|"xbps"). It is what the catalog must name as the manager that found jq.
 #
-# Two phases, two stores (scanning overwrites the one catalog):
+# Two phases, two stores (one store holds one root's catalog):
 #   A. scan a REAL package dir (/usr/bin) -> every binary is package-owned; the
-#      adapter's probe command + name_match regex run against real manager output.
+#      manager row's probe command + name_match regex run against real manager
+#      output.
 #   B. scan a fixture tree (/root/fix)  -> real git (flat + nested), a live
-#      symlink, a DANGLING symlink, two files the retired filename heuristic used
-#      to judge, and an ignored node_modules.
+#      symlink, a DANGLING symlink, two files whose names look like junk, and an
+#      ignored node_modules.
 #
-# Every assertion here is a hard one. The three-verdict model (D19) retired the
-# name heuristic, so a file called `work~` is a HOLE and nothing else — there is no
-# longer any automatic answer that makes a file cleanable, which is the point.
-# The dangling symlink is the one case chive can prove is dead, and it is here so
-# the provable-dead path is exercised by the container layer and not only by the
-# host suite.
+# A file's name is not evidence: `work~` needs backing up like any other file
+# nothing can rebuild. The dangling symlink is the one thing chive can prove is
+# dead, and it is here so that path is exercised against a real filesystem and
+# not only by the host suite.
 set -u
 BROKEN=0
 fail() { printf '  FAIL: %s\n' "$1"; BROKEN=1; }
 ok() { printf '  ok: %s\n' "$1"; }
 
-# method_of_basename <prog> — the restore recipe chive assigned to the catalog
-# entry whose path ends in that program name (robust to distros that install it
-# under /usr/sbin vs /usr/bin).
-method_of_basename() {
-    chive status 2>/dev/null | awk -v n="$1" '
-        want && /^  method:/ { print; want=0; exit }
-        $NF==n || $NF ~ "/" n "$" { found=1; print; }
-        found && /^  method:/ { print; found=0; exit }' \
-        | sed -n 's/^  method: //p' | head -n1
+# `chive status` prints one line per file — state, who decided, category, path —
+# and, for a backed-up file, its recipe call indented on the next line.
+state_of() { # the state of the entry whose path ends in $1
+    chive status 2>/dev/null | awk -v n="$1" '/^[a-z]/ && ($NF==n || $NF ~ "/" n "$") { print $1; exit }'
 }
-status_of_basename() { # first token of the entry whose path ends in $1
-    chive status 2>/dev/null | awk -v n="$1" '$NF==n || $NF ~ "/" n "$" { print $1; exit }'
+recipe_of() { # the recipe call of the entry whose path ends in $1
+    chive status 2>/dev/null | awk -v n="$1" '
+        found { if ($0 ~ /^    /) { sub(/^    /, ""); print } exit }
+        /^[a-z]/ && ($NF==n || $NF ~ "/" n "$") { found=1 }'
 }
 
 echo "=== phase A: scan a real package directory (/usr/bin) ==="
@@ -43,18 +38,15 @@ mkdir -p /state/a
 CHIVE_CONFIG_DIR=/state/a chive scan /usr/bin >/dev/null 2>&1
 export CHIVE_CONFIG_DIR=/state/a
 
-jq_method="$(method_of_basename jq)"
-case "$jq_method" in
-    *"${2:-}") ok "jq is package-owned with the $1 recipe: [$jq_method]" ;;
-    *)          fail "jq recipe mismatch: got [$jq_method], wanted a [$1] reinstall containing [${2:-}]" ;;
-esac
+want="install-package kind=system manager=$1 package=jq"
+got="$(recipe_of jq)"
+[ "$got" = "$want" ] && ok "jq is backed up by [$got]" \
+    || fail "jq recipe mismatch: got [$got], wanted [$want]"
 
 # A second real package: the shell. Exercises multi-entry ownership DB parsing.
-sh_status="$(status_of_basename sh)"
-case "$sh_status" in
-    restorable) ok "sh is restorable(verified) via the real package manager" ;;
-    *)          fail "sh not restorable: got [$sh_status]" ;;
-esac
+sh_state="$(state_of sh)"
+[ "$sh_state" = "backed-up" ] && ok "sh is backed up via the real package manager" \
+    || fail "sh is not backed up: got [$sh_state]"
 
 echo "=== phase B: scan a fixture home (/root/fix) ==="
 mkdir -p /root/fix/repo/nested /root/fix/node_modules
@@ -69,45 +61,54 @@ ln -s "$(command -v jq)" /root/fix/pkglink
 printf 'o\n' > /root/fix/work~
 printf 'o\n' > /root/fix/conf.md
 printf 'o\n' > /root/fix/node_modules/x.js
-# A link whose target is gone: provably dead, so `disposable` — the only
-# automatic cleanable verdict (D19, narrowed to dangling symlinks).
+# A link whose target is gone: provably dead, so `not-needed` — the only state
+# chive may reach without the owner that lets `clean` remove a file.
 ln -s /root/fix/collected-away /root/fix/dangling
 
 mkdir -p /state/b
 export CHIVE_CONFIG_DIR=/state/b
 chive scan /root/fix >/dev/null 2>&1
 
-# package image is a *symlink* here, so expect symlink provenance, not apt.
-[ "$(status_of_basename pkglink)" = "restorable" ] && ok "symlink is restorable(verified)" \
-    || fail "symlink pkglink not restorable"
-case "$(method_of_basename pkglink)" in
-    *"ln -s"*) ok "symlink recipe is ln -s ..." ;;
-    *)          fail "symlink recipe: got [$(method_of_basename pkglink)]" ;;
+# The link points at a package's file, but the link itself is what is in the
+# tree, so the recipe is the link and not the package.
+[ "$(state_of pkglink)" = "backed-up" ] && ok "a live symlink is backed up" \
+    || fail "symlink pkglink is not backed up: got [$(state_of pkglink)]"
+case "$(recipe_of pkglink)" in
+    "relink target="*) ok "the symlink's recipe is relink" ;;
+    *)                 fail "symlink recipe: got [$(recipe_of pkglink)]" ;;
 esac
 
-# D19: a filename is not evidence. Both of these used to be auto-judged; now they
-# are holes, and chive cannot delete either without being told to.
-[ "$(status_of_basename work~)" = "unknown" ] \
-    && ok "a name the old heuristic judged is a hole, not cleanable" \
-    || fail "work~ should be unknown: got [$(status_of_basename work~)]"
-[ "$(status_of_basename conf.md)" = "unknown" ] \
+[ "$(state_of work~)" = "needs-backup" ] \
+    && ok "a junk-looking name is a hole, not something clean may remove" \
+    || fail "work~ should be needs-backup: got [$(state_of work~)]"
+[ "$(state_of conf.md)" = "needs-backup" ] \
     && ok "an unexplained file is a hole" \
-    || fail "conf.md should be unknown: got [$(status_of_basename conf.md)]"
+    || fail "conf.md should be needs-backup: got [$(state_of conf.md)]"
 
-# The one automatic disposable: a link whose target does not resolve.
-[ "$(status_of_basename dangling)" = "disposable" ] \
-    && ok "a dangling symlink is provably dead, so disposable" \
-    || fail "dangling link should be disposable: got [$(status_of_basename dangling)]"
+case "$(chive holes 2>/dev/null)" in
+    *"checkout-repo: not inside a git work tree"*) ok "holes says why checkout-repo declined" ;;
+    *) fail "holes does not say why checkout-repo declined" ;;
+esac
 
-git_status="$(status_of_basename repo/tracked.md)"
-[ "$git_status" = "restorable" ] && ok "git-tracked (repo root) file is restorable" \
-    || fail "repo/tracked.md not restorable: got [$git_status]"
+[ "$(state_of dangling)" = "not-needed" ] \
+    && ok "a dangling symlink is provably dead, so not-needed" \
+    || fail "dangling link should be not-needed: got [$(state_of dangling)]"
 
-# Issue #19 was the last soft signal here and it is fixed, so this is hard: a
-# soft check that now always passes is a check that has stopped reporting.
-nested="$(status_of_basename repo/nested/deep.toml)"
-[ "$nested" = "restorable" ] && ok "git-tracked NESTED file is restorable" \
-    || fail "repo/nested/deep.toml not restorable: got [$nested]"
+tracked="$(state_of repo/tracked.md)"
+[ "$tracked" = "backed-up" ] && ok "a git-tracked file at the repo root is backed up" \
+    || fail "repo/tracked.md is not backed up: got [$tracked]"
+case "$(recipe_of repo/tracked.md)" in
+    "checkout-repo file=tracked.md repo=repo"*) ok "its recipe is checkout-repo, addressed inside the root" ;;
+    *) fail "repo/tracked.md recipe: got [$(recipe_of repo/tracked.md)]" ;;
+esac
+
+nested="$(state_of repo/nested/deep.toml)"
+[ "$nested" = "backed-up" ] && ok "a git-tracked NESTED file is backed up" \
+    || fail "repo/nested/deep.toml is not backed up: got [$nested]"
+case "$(recipe_of repo/nested/deep.toml)" in
+    "checkout-repo file=nested/deep.toml repo=repo"*) ok "the nested file is named by its path inside the repo" ;;
+    *) fail "repo/nested/deep.toml recipe: got [$(recipe_of repo/nested/deep.toml)]" ;;
+esac
 
 case "$(chive status 2>/dev/null)" in
     *"node_modules"*) fail "node_modules leaked into the catalog (should be ignored)" ;;

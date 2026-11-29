@@ -5,14 +5,6 @@
 # so a glibc-dynamic binary dies on startup with an interpreter it cannot find.
 # This is not a close call and it is why the whole rule engine is Rhai rather than
 # embedded Python (D21).
-#
-# The fact that this script had to exist is the finding: D21's ruling and
-# `why.md`'s adapter guidance both cite the musl-static build as load-bearing, and
-# the repository could not produce one. `docker/integration/README.md` pointed at
-# `nix-build /tmp/build-static.nix`, a file that was never committed, and the
-# alternative it also pointed at was a *dynamic* build -- the exact thing that
-# cannot work. An architectural constraint the repo cannot reproduce is a
-# constraint held in the author's memory.
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 

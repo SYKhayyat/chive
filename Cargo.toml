@@ -4,11 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "The home.nix you never wrote: an imperative NixOS, read back off a machine that already exists."
 license = "MIT"
-# Pinned so the musl-static build (D21, and therefore the whole container
-# harness) is reproducible: without it, "run build-static.sh" means whatever the
-# machine's default toolchain happens to be, which is not a version. 1.87 is what
-# the code already requires — pinning lower immediately trips clippy's
-# `incompatible_msrv` lint, which is the point of pinning it at all.
+# Pinned so the musl-static build the container harness needs is reproducible:
+# without it, "run build-static.sh" means whatever the machine's default
+# toolchain happens to be. Lowering it trips clippy's `incompatible_msrv`.
 rust-version = "1.87"
 autotests = false
 default-run = "chive"
@@ -40,7 +38,6 @@ rhai = "1.26.1"
 
 [dev-dependencies]
 tempfile = "3"
-assert_cmd = "2"
 
 [profile.release]
 lto = true

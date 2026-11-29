@@ -1,9 +1,6 @@
-//! `config.toml` — user-editable settings.
+//! `config.toml` — the settings the owner edits by hand.
 //!
-//! It holds the ignore list, the scan defaults, and the owner's verdict rules.
-//! Unknown keys are a hard error (`deny_unknown_fields`), the same policy Shall
-//! uses, so a typo cannot silently change how chive scans — which matters most
-//! for a rule, since a mistyped script would quietly change verdicts.
+//! Unknown keys are refused, so a typo cannot silently change how chive scans.
 
 use std::path::Path;
 
@@ -12,59 +9,60 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::rules::{Rule, Rules};
 
-/// A commented `config.toml` carrying every setting at its default.
-///
-/// Every key is *commented out*, so writing this file changes nothing until you
-/// uncomment something — the same rule Shall's `preferences.toml` template
-/// follows (`src/verbs/setup.rs`, `CONFIG_TEMPLATE`): a template that sets values
-/// is a template that surprises someone. Each entry says what the setting does
-/// and, where the choice is not obvious, why the default is what it is.
+/// A commented `config.toml`. Every key is commented out, so writing this file
+/// changes nothing until the owner uncomments something.
 pub const CONFIG_TEMPLATE: &str = r#"# chive settings. Every key is optional — omit one to use its default.
 #
-# This file is written once by `chive config init` and nothing writes to it
-# afterwards but you. `chive config show` prints what chive is actually using.
+# `chive config init` writes this file once; after that only you write to it.
+# `chive config show` prints what chive is actually using.
 
 # Directories never scanned. Matched on the exact basename, so `.git` skips any
 # `.git` directory at any depth.
-ignore = [".git", ".svn", "node_modules", "target", "__pycache__", ".cache", "dist", "build", ".next", ".nuxt"]
+# ignore = [".git", ".svn", "node_modules", "target", "__pycache__", ".cache", "dist", "build", ".next", ".nuxt"]
 
 # ---------------------------------------------------------------------------
-# [policy] — the two judgement calls (D24, D25). Both default to the answer that
-# cannot lose your data, and both are three-level so the escape hatch is *named*
-# rather than implied by a boolean's absence.
+# [library] — declarations: files of recipes, package managers and [[backup]]
+# rows that you keep outside this machine. Each is a path to a TOML file, a
+# directory holding `chive.toml`, or a git URL of a repository holding
+# `chive.toml`. Later entries win over earlier ones, and all of them win over
+# the recipes chive ships and over anything chive would guess.
+#
+# [library]
+# declarations = ["~/dotfiles/chive.toml", "https://example.com/me/machine.git"]
+
+# ---------------------------------------------------------------------------
+# [policy] — two judgement calls. Both default to the answer that cannot lose
+# your data.
 #
 # [policy.restore]
-# What `restore` does when the file it is about to write already exists.
-#   refuse    — never overwrite. The default, and D15 as written.
+# What `restore` does when the file it is about to rebuild is already there.
+#   refuse    — leave it alone. The default.
 #   backup    — copy the existing file to <dest>.chive-backup first, then replace.
 #   overwrite — replace without asking. The escape hatch.
 # overwrite = "refuse"
 #
 # [policy.catalog]
-# How far outside your home an imported catalog's root may point.
+# How far outside your home a catalog's root may point.
 #   home-only — refuse a root outside your home.
-#   warn      — accept it, and name it when you import. The default: a catalog
-#               written on another machine names *that* machine's root, so
-#               refusing outside-home would refuse the migration chive exists for.
+#   warn      — accept it, and name it. The default: a catalog written on
+#               another machine names *that* machine's root.
 #   any       — accept anything, silently.
 # root_scope = "warn"
 
 # ---------------------------------------------------------------------------
-# [[rules]] — your verdict policy, in Rhai. A rule returns a verdict
-# ("restorable" / "unknown" / "disposable") or () for no opinion; the first rule
-# with an opinion wins, so order is the precedence.
+# [[rules]] — your own policy, in Rhai. A rule returns a state ("backed-up" /
+# "needs-backup" / "not-needed") or () for no opinion; the first rule with an
+# opinion wins. A rule cannot say *how* to back a file up, so "backed-up" from
+# a rule is recorded as a hole of yours until a recipe is marked or declared.
 #
-# These replace a retired filename heuristic. Guessing from a filename is how
-# "chive cannot explain this" became "safe to delete"; a rule is a claim you make
-# about your machine rather than one chive makes about everyone's.
-#
-# Available facts: path, size, extension, is_symlink, link_resolves, package,
-# in_ignored_dir. The engine is sandboxed — no filesystem, no processes.
+# Available facts: path, size, extension, is_symlink, link_resolves,
+# package_name (the package that owns the file, or "").
+# The engine is sandboxed — no filesystem, no processes.
 #
 # [[rules]]
-# name = "installer packages are disposable"
+# name = "installer packages are not needed"
 # script = '''
-#   if path.ends_with(".apk") { "disposable" } else { () }
+#   if path.ends_with(".apk") { "not-needed" } else { () }
 # '''
 "#;
 
@@ -162,12 +160,23 @@ pub struct Config {
     /// Directory basenames to skip during scan.
     #[serde(default = "default_ignore_list")]
     pub ignore: Vec<String>,
-    /// The owner's verdict policy (D21). Compiled once per scan, not per file.
+    #[serde(default)]
+    pub library: LibraryConfig,
+    /// The owner's rules. Compiled once per scan, not per file.
     #[serde(default)]
     pub rules: Vec<Rule>,
     /// D24 and D25. One place the two judgement calls live.
     #[serde(default)]
     pub policy: Policy,
+}
+
+/// Where the owner keeps recipes outside this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryConfig {
+    /// Paths or git URLs, applied in order; a later one wins.
+    #[serde(default)]
+    pub declarations: Vec<String>,
 }
 
 fn default_ignore_list() -> Vec<String> {
@@ -191,7 +200,7 @@ impl Config {
 
     /// Compile the configured rules. A script that does not compile is refused
     /// here, at load, rather than half way through a scan — a rule that silently
-    /// stops matching would quietly change every verdict after it.
+    /// stops matching would quietly change what every later file becomes.
     pub fn compile_rules(&self) -> Result<Rules> {
         Rules::compile(&self.rules)
     }
@@ -211,6 +220,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             ignore: default_ignore_list(),
+            library: LibraryConfig::default(),
             rules: Vec::new(),
             policy: Policy::default(),
         }
@@ -273,13 +283,50 @@ mod config_tests {
         let path = tmp("chive-config-rules.toml");
         std::fs::write(
             &path,
-            "[[rules]]\nname = \"apk\"\nscript = 'if path.ends_with(\".apk\") { \"disposable\" } else { () }'\n",
+            "[[rules]]\nname = \"apk\"\nscript = 'if path.ends_with(\".apk\") { \"not-needed\" } else { () }'\n",
         )
         .unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.rules.len(), 1);
         assert_eq!(c.rules[0].name, "apk");
         assert!(!c.compile_rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn declarations_are_read_in_order_and_default_to_none() {
+        assert!(Config::default().library.declarations.is_empty());
+        let path = tmp("chive-config-library.toml");
+        std::fs::write(
+            &path,
+            "[library]\ndeclarations = [\"~/dotfiles/chive.toml\", \"https://example.com/m.git\"]\n",
+        )
+        .unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(
+            c.library.declarations,
+            ["~/dotfiles/chive.toml", "https://example.com/m.git"]
+        );
+    }
+
+    #[test]
+    fn the_template_is_valid_config_once_uncommented_and_inert_as_written() {
+        let as_written: Config = toml::from_str(CONFIG_TEMPLATE).unwrap();
+        assert_eq!(as_written, Config::default());
+        let setting = regex::Regex::new(r"^(\[[a-z_.\[]+\]+|[a-z_]+ = .*|  if .*|''')$").unwrap();
+        let uncommented: String = CONFIG_TEMPLATE
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) if setting.is_match(rest) => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let live: Config = toml::from_str(&uncommented).unwrap_or_else(|e| {
+            panic!("the template does not parse once uncommented: {e}\n{uncommented}")
+        });
+        assert_eq!(live.rules.len(), 1);
+        assert_eq!(live.library.declarations.len(), 2);
+        live.compile_rules().unwrap();
     }
 
     #[test]

@@ -1,9 +1,7 @@
 pub mod category;
 pub mod entry;
-pub mod source;
-pub mod verdict;
+pub mod state;
 
 pub use category::{Category, classify};
-pub use entry::FileEntry;
-pub use source::Source;
-pub use verdict::{Origin, Verdict};
+pub use entry::{Decision, FileEntry, RecipeCall, Seen};
+pub use state::{DecidedBy, State};

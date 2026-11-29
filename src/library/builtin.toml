@@ -1,0 +1,217 @@
+# The recipe library chive ships.
+#
+# This file is data the program reads. A new recipe or a new package manager is
+# a new row here, in <config-dir>/library/*.toml, or in a declaration — never a
+# change to the program. A later row with the same `name` replaces an earlier
+# one in place, so a declaration can correct anything below.
+#
+# [[recipe]]
+#   name         what a catalog entry refers to.
+#   about        one line, shown by `chive library`.
+#   guess        which evidence lets a scan propose this recipe on its own:
+#                "package" (a manager below owns the file), "git" (a work tree
+#                tracks it), "symlink" (it is a live link). Absent: never guessed.
+#                Recipes are asked in the order they appear; the first claim wins.
+#   args         arguments every call must supply.
+#   optional     arguments a call may supply.
+#   inside_root  arguments that name a directory under the restore root (`.` is
+#                the root). In a step they expand to that directory's full path.
+#   relative     arguments that are relative paths (no `..`, not absolute).
+#   shell_args   arguments that are shell text.
+#   owner_only   only the owner (a mark or a declaration) may call it.
+#   category     what the file is when its extension does not say.
+#
+# [[recipe.variant]] — one way to carry the recipe out. Chosen on the machine
+# that restores, at restore time: the first variant whose `os` and `when` match
+# and whose `needs` are all on PATH.
+#   os     "linux" | "macos" | "windows"; absent means any.
+#   needs  programs that must be on PATH.
+#   when   argument values this variant requires.
+#   steps  commands, each an argv list — no shell.
+#          `unless_exists = "<path>"` leaves the step out of the plan when that
+#          path is already there. `if_still_missing = true` skips the step when
+#          its turn comes if an earlier command already restored the file.
+#
+# Tokens in a step: {dest} the file's place on this machine, {root} the restore
+# root, {home} this machine's home, {path} the catalog path, and {<argument>}.
+#
+# [[manager]] — a package manager. It answers "which package owns this file"
+# during a scan, and it is a variant of its recipe (`install-package` unless it
+# says otherwise) during a restore.
+#   kind       the namespace its package names live in; defaults to `name`.
+#              A package found by one manager is installed by any manager of
+#              the same kind, preferring the one that found it.
+#   os         as above.
+#   install    argv; {package} is the package.
+#   needs      programs `install` requires; defaults to its first word.
+#   One way of answering ownership, or none:
+#     probe + name_match   run argv ({abs} is the file); capture 1 of the regex,
+#                          matched against trimmed stdout, is the package.
+#     owns_path            regex against the absolute path; capture 1 is the
+#                          package. Nothing is run.
+#     inventory …          run argv once per scan. A line matching
+#                          `inventory_package` names the package for the lines
+#                          after it; a line matching `inventory_file` names one
+#                          of its files, placed by `inventory_path` ({file}).
+#   territory  the directories its files live under; a file anywhere else is
+#              never asked about. {home} is the home directory.
+
+[[recipe]]
+name = "install-package"
+about = "the file belongs to a package; installing the package puts it back"
+guess = "package"
+args = ["package", "kind"]
+optional = ["manager"]
+category = "program"
+
+[[recipe]]
+name = "checkout-repo"
+about = "a git repository tracks the file; cloning it, or checking the file out, puts it back"
+guess = "git"
+args = ["repo", "file"]
+optional = ["url"]
+inside_root = ["repo"]
+relative = ["file"]
+
+[[recipe.variant]]
+needs = ["git"]
+steps = [
+    { run = ["git", "clone", "--", "{url}", "{repo}"], unless_exists = "{repo}/.git" },
+    { run = ["git", "-C", "{repo}", "checkout", "HEAD", "--", "{file}"], if_still_missing = true },
+]
+
+[[recipe]]
+name = "relink"
+about = "the file is a symbolic link; making the link again is the whole file"
+guess = "symlink"
+args = ["target"]
+
+[[recipe.variant]]
+os = ["linux", "macos"]
+needs = ["ln"]
+steps = [{ run = ["ln", "-s", "--", "{target}", "{dest}"] }]
+
+[[recipe.variant]]
+os = ["windows"]
+needs = ["cmd"]
+steps = [{ run = ["cmd", "/C", "mklink", "{dest}", "{target}"] }]
+
+[[recipe]]
+name = "run-command"
+about = "the owner's own command, exactly as they wrote it"
+args = ["command"]
+shell_args = ["command"]
+owner_only = true
+
+[[recipe.variant]]
+os = ["linux", "macos"]
+needs = ["sh"]
+steps = [{ run = ["sh", "-c", "{command}"] }]
+
+[[recipe.variant]]
+os = ["windows"]
+needs = ["cmd"]
+steps = [{ run = ["cmd", "/C", "{command}"] }]
+
+# Debian / Ubuntu / derivatives.
+[[manager]]
+name = "dpkg"
+kind = "system"
+os = ["linux"]
+probe = ["dpkg", "-S", "{abs}"]
+name_match = '^([^: ]+)'
+territory = ["/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt", "/var/lib/dpkg"]
+install = ["sudo", "apt-get", "install", "--reinstall", "{package}"]
+needs = ["sudo", "apt-get"]
+
+# Arch / EndeavourOS / Manjaro.
+[[manager]]
+name = "pacman"
+kind = "system"
+os = ["linux"]
+probe = ["pacman", "-Qo", "{abs}"]
+name_match = '(?m)^[^ ].* is owned by ([^ ]+)'
+territory = ["/usr", "/etc", "/var/lib/pacman", "/var/cache/pacman"]
+install = ["sudo", "pacman", "-S", "{package}"]
+needs = ["sudo", "pacman"]
+
+# Fedora / RHEL / CentOS / openSUSE-with-rpm. --queryformat asks rpm for the
+# bare name, so no regex has to guess where a name ends and a version begins.
+[[manager]]
+name = "rpm"
+kind = "system"
+os = ["linux"]
+probe = ["rpm", "-qf", "--queryformat", "%{NAME}", "{abs}"]
+name_match = '^([A-Za-z0-9_+.-]+)$'
+territory = ["/usr", "/etc", "/var/lib/rpm"]
+install = ["sudo", "dnf", "reinstall", "{package}"]
+needs = ["sudo", "dnf"]
+
+# DNF-based machines without rpm on PATH.
+[[manager]]
+name = "dnf"
+kind = "system"
+os = ["linux"]
+probe = ["dnf", "repoquery", "--queryformat", "%{NAME}", "-f", "{abs}"]
+name_match = '^([A-Za-z0-9_+.-]+)$'
+territory = ["/usr", "/etc", "/var/lib/rpm", "/var/cache/dnf"]
+install = ["sudo", "dnf", "reinstall", "{package}"]
+needs = ["sudo", "dnf"]
+
+# Alpine. `apk info -W <path>` is path-first: "<path> is owned by
+# <pkg>-<ver>-r<rev>".
+[[manager]]
+name = "apk"
+kind = "system"
+os = ["linux"]
+probe = ["apk", "info", "-W", "{abs}"]
+name_match = 'is owned by (.+)-[^-]+-r[0-9]+$'
+territory = ["/usr", "/etc", "/lib", "/bin", "/sbin", "/var/lib/apk"]
+install = ["sudo", "apk", "add", "--upgrade", "{package}"]
+needs = ["sudo", "apk"]
+
+# Void. `xbps-query -o <path>` answers "<pkg>-<ver>_<rev>: <path> (<type>)".
+[[manager]]
+name = "xbps"
+kind = "system"
+os = ["linux"]
+probe = ["xbps-query", "-o", "{abs}"]
+name_match = '^(.+)-[0-9][^-_]*_[0-9]+:'
+territory = ["/usr", "/etc", "/var/db/xbps"]
+install = ["sudo", "xbps-install", "-S", "{package}"]
+needs = ["sudo", "xbps-install"]
+
+# Homebrew. A file under a Cellar belongs to the formula whose directory holds
+# it, under any of Homebrew's documented prefixes.
+[[manager]]
+name = "brew"
+kind = "system"
+os = ["macos", "linux"]
+owns_path = '^(?:/opt/homebrew|/usr/local|/home/linuxbrew/\.linuxbrew|{home}/\.linuxbrew)/Cellar/([^/]+)/'
+install = ["brew", "reinstall", "{package}"]
+
+# Cargo installs into the home directory. `cargo install --list` prints
+# "<crate> v<version>:" followed by its binaries, indented. A crate installed
+# from a path or a git URL has a source in parentheses before the colon and is
+# deliberately not matched: `cargo install <name>` would fetch something else.
+[[manager]]
+name = "cargo"
+inventory = ["cargo", "install", "--list"]
+inventory_package = '^(\S+) v\S+:$'
+inventory_file = '^\s+(\S+)$'
+inventory_path = "{home}/.cargo/bin/{file}"
+install = ["cargo", "install", "{package}"]
+
+# Go installs into the home directory. `go version -m <file>` prints the main
+# package on a "path" line; a binary built from a local checkout has the module
+# version "(devel)" and is not matched, because nothing can install it by name.
+[[manager]]
+name = "go"
+probe = ["go", "version", "-m", "{abs}"]
+name_match = '(?m)^\tpath\t(\S+)\n\tmod\t\S+\tv'
+territory = ["{home}/go/bin"]
+install = ["go", "install", "{package}@latest"]
+
+# Nix is deliberately absent. `nix-store -q --deriver` names a derivation that
+# exists only in the source machine's store, and no verb re-derives a file from
+# it on a fresh one.

@@ -3,22 +3,20 @@
 Two layers, mirroring Shall.
 
 **Host harness (`tests/harness` + `tests/*_tests.rs`)** — hermetic, runs with
-`cargo test`, no Docker. The real `chive` binary scans a scratch home laid out
-like a real machine: real git repos (flat and nested), real symlinks, real temp
-files, and package-owned files answered by *real executable fake* package
-managers on a scoped `PATH` that replicate each manager's real output format.
-Fast, CI-safe, and it already catches the same adapter bugs the containers do —
-because the fakes emit real `dpkg`/`pacman`/`apk`/`rpm`/`xbps` output.
-
-Open issues are encoded as `#[ignore]`d regression tests in
-`tests/bug_regressions_document_open_issues_tests.rs`; the suite stays green and
-`cargo test -- --ignored` shows each bug still present.
+`cargo test`, no Docker. The real `chive` binary scans a scratch machine laid out
+like a real one: real git repos (flat and nested), real symlinks, and
+package-owned files answered by *real executable fake* package managers that
+the suite declares to chive the way an owner would declare a new one. The
+scratch machine's `PATH` holds nothing else, so a recipe that needs a program
+the machine lacks is refused there exactly as it would be on a bare install.
+Each built-in manager row's `name_match` is unit-tested against the output
+format the real tool documents; the containers are where it meets the tool.
 
 **Container harness (`docker/integration`)** — disposable Linux images, one per
 native package manager. Each installs a real package (warming the ownership DB),
 copies in a statically-linked `chive`, and scans a real `/usr/bin` + a fixture
-tree. This is where the adapters face a **real** `dpkg -S`, `pacman -Qo`,
-`rpm -qf`, `apk info -W`, `xbps-query -o`. No mocks.
+tree. This is where the built-in `[[manager]]` rows face a **real** `dpkg -S`,
+`pacman -Qo`, `rpm -qf`, `apk info -W`, `xbps-query -o`. No mocks.
 
 ```
 ./docker/integration/run.sh                 # ubuntu arch fedora alpine [void]
@@ -48,8 +46,8 @@ What the container layer has caught that the host suite could not:
 
 - **Real manager output.** The `apk` and `xbps` bugs of #24 were *confirmed* here
   after the host fakes proposed them: `apk info -W` is path-first, and `xbps-query
-  -f` lists a package's files instead of answering ownership. Both are why the
-  adapter table asks each manager for the exact bare name it can.
+  -f` lists a package's files instead of answering ownership. Both are why each
+  manager row asks its manager for the exact bare name where it can.
 - **The static-link requirement itself.** Only a container notices that the binary
   links against a `/nix/store` interpreter.
 
@@ -57,6 +55,13 @@ Current known limits:
 
 - `void`'s image build is blocked on this box by the rootless Docker network
   rewriting TLS (`SSL certificate subject does not match ... repo.voidlinux.org`).
-  The xbps adapter is covered by the host fakes instead.
-- `dnf` is unreachable in the container layer: `rpm` is checked first and always
-  matches on Fedora. Its recipe is covered by a host fake.
+  The xbps row's `name_match` is covered instead by a unit test over the output
+  format `xbps-query -o` documents.
+- `dnf` is unreachable in the container layer: `rpm` is asked first and always
+  answers on Fedora.
+- The layer checks what a scan *records*. It does not run a restore: the images
+  run as root without `sudo`, which every built-in system manager's `install`
+  needs, so a plan there refuses `install-package` by name.
+- Nothing ran this layer after the recipe-library rewrite — the machine that
+  made the change had no Docker. The script's fixture half was run on a host;
+  the package half has not met a real manager since.
