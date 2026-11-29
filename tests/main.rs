@@ -21,6 +21,7 @@ mod restore_plans_first_then_applies_tests;
 mod the_first_step_that_applies_decides_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
+mod the_spec_shows_what_chive_really_prints_tests;
 
 const DECLARED: &[&str] = &[
     "a_declaration_outranks_what_chive_guesses_tests",
@@ -36,6 +37,7 @@ const DECLARED: &[&str] = &[
     "the_first_step_that_applies_decides_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
+    "the_spec_shows_what_chive_really_prints_tests",
 ];
 
 #[test]
