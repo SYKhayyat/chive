@@ -82,15 +82,6 @@ fn a_folder_marked_removable_is_cleaned_file_by_file() {
 }
 
 #[test]
-fn a_recipe_is_for_a_file_and_not_for_a_folder() {
-    let env = dev_home("folder_recipe");
-    let before = env.catalog_text();
-    let out = env.exits(3, &["mark", "proj", "backed-up", "--command", "true"]);
-    assert!(out.contains("is a folder"), "{out}");
-    assert_eq!(env.catalog_text(), before);
-}
-
-#[test]
 fn a_path_is_named_as_it_is_on_disk_from_wherever_the_owner_stands() {
     let env = dev_home("folder_cwd");
     env.put("one.iso", "the other one.iso, in the home itself");

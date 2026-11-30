@@ -233,13 +233,15 @@ impl App {
 
     /// Re-decide one path against the marks and the evidence as they are now,
     /// and return the catalog with that entry replaced (or dropped, when the
-    /// path is not here and nobody speaks for it). A directory is re-decided
+    /// path is not here and nobody speaks for it). A folder is re-decided
     /// file by file: what the owner says about a folder is said about
-    /// everything in it.
+    /// everything in it, the files that are gone from it included.
     pub fn rederive(&self, catalog: &Catalog, library: &Library, rel: &str) -> Result<Catalog> {
         let root = PathBuf::from(&catalog.root);
         let config = self.config()?;
-        let is_dir = std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_dir());
+        let below = format!("{rel}/");
+        let is_dir = std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_dir())
+            || catalog.files().iter().any(|e| e.path.starts_with(&below));
         self.scanner(library, &config, &root, &[], catalog.files(), |scanner| {
             let governing = catalog.marks().governing();
             let mut next = catalog.clone();

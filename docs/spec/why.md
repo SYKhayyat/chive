@@ -294,9 +294,10 @@ recipe that runs anything. It is trusted as the owner's word, so it must be the
 owner who names it — on this machine, in config or on the command line — and
 not a file that arrived from somewhere.
 
-**One row, one path.** Whether a single row may stand for a tree is #39's
-question, with an unsettled half (`{dest}` per file or per folder) that is the
-owner's. `[[backup]]` names one exact path so as not to answer it.
+**A row names a file or a folder, never a pattern.** A row for a folder is the
+same statement as a mark on one (D43): this is the recipe of every file in it.
+A pattern is a different statement — which files by name, where a folder says
+which files by place — and nothing has needed it.
 
 ## Commands are argv, never shell; arguments are untrusted
 
@@ -688,8 +689,57 @@ the catalog never carries a directory as if it were a file. Deepest wins
 because that is the only reading that lets "this folder, except that file" be
 said at all.
 
-A recipe on a folder is refused rather than guessed. One recipe standing for a
-tree needs an answer to what `{dest}` means there, and that is #39's question.
+A recipe on a folder was refused here rather than guessed, because one recipe
+standing for a tree needs an answer to what `{dest}` means there. D43 is that
+answer.
+
+## A recipe for a folder is each file's recipe (D43)
+
+The owner of three hundred files copied from a NAS had two choices: three
+hundred marks, or three hundred holes. A folder is how that tree is thought
+of, and D35 already let a folder carry a state. Refusing it a recipe left the
+one statement the product exists for — *this is how it comes back* — as the
+only one that could not be said once.
+
+**`{dest}` keeps one meaning.** The other answer made `{dest}` the folder
+wherever the recipe was said of a folder. Then the same recipe means two
+things depending on where it was said; a recipe written per file cannot be
+given to a folder; every entry needs a field naming the folder its recipe came
+from; and "what is in the way" becomes a directory. With `{dest}` always the
+file's place the catalog is unchanged and so is `restore`, which only ever
+sees files with recipe calls.
+
+**Running once was already there.** A plan runs a command once however many
+files need it — that is why one clone restores a repository (D31). A folder's
+recipe that does not name the file comes out as the same command for every
+file in the folder, so the rule that was there runs it once. "The folder's
+recipe runs once" did not have to be built. It had to be noticed.
+
+**`mark` says how often the recipe will run**, because the difference is one
+token and the wrong one is expensive: a command that makes the whole tree,
+written with `{dest}`, runs once per file, each time aimed at a file's path.
+chive cannot know which the owner meant. It can say what it will do, and the
+plan shows every command before any of them runs.
+
+**The owner's word, not evidence.** A file that turns up in the folder later
+is called backed up, and nothing checked. That is what an owner's mark has
+always been: chive's own guess must show the file would come back (D32), the
+owner may simply say so (D16), and `restore` reports any file its recipe did
+not make. Covering later files is also what keeps the mark one line. Writing
+one mark per file at the moment the folder is marked is the three hundred
+lines again.
+
+**A folder that is gone is known by what it owed.** A path that is not on the
+machine cannot be asked whether it is a file or a folder. While the catalog
+owes files below it, it was a folder, and those files stay owed by its recipe
+— the lost folder is the case the archive is for (D38). With nothing known
+below it, it is one file's, which is what a mark on an absent path has always
+meant (#45).
+
+**`guess-first` came with it.** It was refused on a folder for the reason a
+recipe was. Once a `[[backup]]` row can back up a folder, the owner needs to
+be able to say "here, ask the guess first" about the same folder, or the
+inversion D29 promises could only be said file by file.
 
 ## A path is the path on disk (D36)
 

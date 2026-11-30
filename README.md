@@ -173,6 +173,16 @@ relative to where you are. A folder speaks for everything in it — the deepest
 mark wins — so `project/.venv` above covers every file in the environment,
 including ones that turn up later.
 
+A recipe can be given to a folder too, and is then the recipe of every file in
+it. `{dest}` is still one file's place: a command that names it runs once for
+each file, and one that names neither `{dest}` nor `{path}` runs once for the
+whole folder.
+
+```bash
+chive mark conf/emacs.d backed-up --command "cp '/mnt/nas/{path}' '{dest}'"
+chive mark conf/emacs.d backed-up --command "tar xf /mnt/nas/emacs.tar -C '{root}/conf'"
+```
+
 Marks are an ordered log in the catalog, so the last thing you said wins and a
 rescan never erases it. The catalog is hand-editable, so you can also just edit
 it.
@@ -306,7 +316,7 @@ committed to a repo, or on storage that survives the machine it describes.
 | `chive status [--backed-up \| --needs-backup \| --not-needed \| --missing]` | List files, their state, who decided it, and the recipe |
 | `chive holes` | The holes, largest first, with why each recipe declined them |
 | `chive stats` | Counts per state, holes first |
-| `chive mark <path> <state>` | Say which state a file or folder is in, and how to back a file up |
+| `chive mark <path> <state>` | Say which state a file or folder is in, and how to back it up |
 | `chive unmark <path>` | Take your mark back |
 | `chive restore [<path>...]` | Show the plan, ask, then rebuild what is missing |
 | `chive clean [--dry-run]` | Remove the files you called removable |

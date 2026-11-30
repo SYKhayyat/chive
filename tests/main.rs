@@ -22,6 +22,7 @@ mod harness;
 mod holes_say_which_recipes_declined_tests;
 mod installed_packages_are_part_of_the_archive_tests;
 mod not_needed_is_not_the_same_as_delete_it_tests;
+mod one_recipe_backs_up_a_whole_folder_tests;
 mod path_containment_tests;
 mod restore_plans_first_then_applies_tests;
 mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
@@ -43,6 +44,7 @@ const DECLARED: &[&str] = &[
     "holes_say_which_recipes_declined_tests",
     "installed_packages_are_part_of_the_archive_tests",
     "not_needed_is_not_the_same_as_delete_it_tests",
+    "one_recipe_backs_up_a_whole_folder_tests",
     "path_containment_tests",
     "restore_plans_first_then_applies_tests",
     "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",

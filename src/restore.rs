@@ -308,7 +308,7 @@ pub fn plan(
                 let load = entry
                     .declaration
                     .as_ref()
-                    .filter(|_| !library.bindings().contains_key(path))
+                    .filter(|_| library.binding_for(path).is_none())
                     .map(|d| {
                         format!(
                             ". The declaration {d} decided this entry on the machine that \

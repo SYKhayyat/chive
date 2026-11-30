@@ -243,8 +243,8 @@ impl Manager {
     }
 }
 
-/// A `[[backup]]` row: the owner's written word that `path` is backed up by
-/// this recipe call.
+/// A `[[backup]]` row: the owner's written word that `path`, or every file
+/// below it where it is a folder, is backed up by this recipe call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub call: RecipeCall,
@@ -409,6 +409,19 @@ impl Library {
 
     pub fn bindings(&self) -> &BTreeMap<String, Binding> {
         &self.bindings
+    }
+
+    /// The `[[backup]]` row that speaks for `path`, with the path it names:
+    /// the row for the path itself, and failing that the one for the nearest
+    /// folder above it.
+    pub fn binding_for(&self, path: &str) -> Option<(&str, &Binding)> {
+        let mut at = path;
+        loop {
+            if let Some((named, binding)) = self.bindings.get_key_value(at) {
+                return Some((named.as_str(), binding));
+            }
+            at = at.rsplit_once('/')?.0;
+        }
     }
 
     pub fn sources(&self) -> &[String] {
@@ -829,5 +842,29 @@ mod library_tests {
         let b = &lib.bindings()["a"];
         assert_eq!(b.call.args["target"], "/two");
         assert_eq!(b.from, "two.toml");
+    }
+
+    #[test]
+    fn a_binding_speaks_for_what_is_below_it_until_a_deeper_one_does() {
+        let mut lib = Library::builtin().unwrap();
+        for (path, target) in [("conf", "/folder"), ("conf/lisp/a.el", "/file")] {
+            lib.merge(
+                &format!(
+                    "[[backup]]\npath = {path:?}\nrecipe = \"relink\"\nargs = {{ target = {target:?} }}\n"
+                ),
+                "t.toml",
+            )
+            .unwrap();
+        }
+        let named = |path: &str| lib.binding_for(path).map(|(at, _)| at);
+        assert_eq!(named("conf"), Some("conf"));
+        assert_eq!(named("conf/init.el"), Some("conf"));
+        assert_eq!(named("conf/lisp/b.el"), Some("conf"));
+        assert_eq!(named("conf/lisp/a.el"), Some("conf/lisp/a.el"));
+        assert_eq!(
+            named("confetti"),
+            None,
+            "a name that merely starts the same"
+        );
     }
 }

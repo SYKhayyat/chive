@@ -90,17 +90,19 @@ For one path, the first of these that applies decides:
 1. The path is inside an ignored directory — it is not cataloged at all.
 2. The owner's mark pins a state (D20): the newest mark on the path itself, or
    failing that on the nearest folder above it (D35). `backed-up` carries the
-   recipe the owner gave; `needs-backup` and `not-needed` carry nothing, and
-   `not-needed` may be removable. A `guess-first` mark pins nothing and falls
-   through; an `unmarked` one hands the path back to the folder above.
+   recipe the owner gave, to the file or to the folder (D43); `needs-backup`
+   and `not-needed` carry nothing, and `not-needed` may be removable. A
+   `guess-first` mark pins nothing and falls through; an `unmarked` one hands
+   the path back to the folder above.
 3. One of the owner's rules has an opinion — the rule's state.
 4. A recipe backs the file up:
-   - a `[[backup]]` row in a loaded declaration names the path — that recipe,
-     decided by the declaration; otherwise
+   - a `[[backup]]` row in a loaded declaration names the path, or failing
+     that the nearest folder above it (D43) — that recipe, decided by the
+     declaration; otherwise
    - a recipe in the library proposes itself (the ladder below) — that recipe,
      decided by chive.
 
-   Where the owner marked the path `guess-first`, the two are asked the other
+   Where the owner's mark says `guess-first`, the two are asked the other
    way round (D29).
 5. The file is provably dead — `not-needed`.
 6. Otherwise — `needs-backup`, recorded with why each recipe that was asked
@@ -109,7 +111,9 @@ For one path, the first of these that applies decides:
 A path the owner has spoken for — by a mark that pins a state, or by a
 `[[backup]]` row — is recorded even when it is not on this machine, with
 `present = false`. A recipe for a file that is not here yet is how a new machine
-is planned (#45).
+is planned (#45). A path that is not here is one file's — unless the catalog
+still owes files below it, when it is a folder that is gone, and has no entry
+(D43).
 
 A scan and every verb answer "what is this path, right now" through the same
 code, so a rescan never changes what a verb just wrote.
@@ -126,10 +130,12 @@ inside the scanned directory, never to that directory itself.
 **A backed-up file that has gone missing is kept.** It is what the archive is
 for. Its entry stays, `present = false`, and the scan says how many there are.
 Evidence that survives the file decides whether it is still owed: a package
-manager's records, a pushed branch. Where the recipe that claimed it can no
-longer be asked — a link, a repository deleted whole — what it said last time
-stands. An entry whose evidence now says no is dropped, and
-`chive scan --forget-missing` drops them all.
+manager's records, a pushed branch. A recipe the owner gave the folder it was
+in, by mark or by declaration, owes it as it did while the file was there
+(D43). Where the recipe that claimed it can no longer be asked — a link, a
+repository deleted whole — what it said last time stands. An entry whose
+evidence now says no is dropped, and `chive scan --forget-missing` drops them
+all.
 
 ### States and `clean`
 
@@ -213,7 +219,8 @@ comes if an earlier command of the same restore already put the file in place.
 Tokens in a step: `{dest}` the file's place on the restoring machine, `{root}`
 the directory restored into, `{home}` that machine's home, `{path}` the catalog
 path, and `{<argument>}`. An argument's own value may use `{dest}`, `{root}`,
-`{home}` and `{path}`.
+`{home}` and `{path}`. `{dest}` and `{path}` are always one file's, also where
+the recipe was given to a folder (D43).
 
 ### Variants and package managers
 
@@ -429,11 +436,13 @@ what the owner read today, and `library fetch` does not move it.
 - **A declared recipe always beats a guessed one.** A `[[backup]]` row for a
   path outranks whatever the built-in recipes would propose for it.
 - **The owner can invert that for one path:** `chive mark <path> guess-first`.
-  For that path the guess is asked first, and the declaration only if nothing
-  is guessed.
+  For that path — or, said of a folder, for every file in it — the guess is
+  asked first, and the declaration only if nothing is guessed.
 - The owner's own mark on a path outranks both.
-- A `[[backup]]` row names one exact path, relative to the scan root, under the
-  same containment rule as a catalog path.
+- A `[[backup]]` row names a path relative to the scan root, under the same
+  containment rule as a catalog path: a file, or a folder, which backs up
+  every file in it (D43). The row for the nearest folder decides, and a row
+  for the file itself outranks it. A row never names a pattern.
 - A declaration is the owner's word and is trusted as such, so it is loaded
   only when the owner names it. A catalog never names one to load.
 - A declaration that cannot be read, or that does not check out against the
@@ -465,12 +474,27 @@ inside the scanned directory; anything else is refused. Read against the wrong
 directory, a path marks the wrong file — and a wrong `not-needed --removable`
 is a deletion.
 
-**A folder speaks for everything in it** (D35). A `needs-backup` or
-`not-needed` mark on a folder governs every file below it, including files
-that turn up later. The deepest mark wins, and taking one back uncovers the
-one above. A folder has no entry of its own: each file in it carries the
-decision, decided by the owner. A recipe is for one file, so `backed-up` and
-`guess-first` are refused on a folder.
+**A folder speaks for everything in it** (D35, D43). A mark on a folder
+governs every file below it, including files that turn up later. The deepest
+mark wins, and taking one back uncovers the one above. A folder has no entry
+of its own: each file in it carries the decision, decided by the owner.
+
+**A recipe given to a folder is the recipe of every file in it** (D43).
+`{dest}` and `{path}` are still one file's. A recipe that names either
+therefore runs once for each file. One that names neither comes out as the
+same command for every file, and entries that need the same command share
+it, so it runs once for the whole folder. `mark` says which it will be.
+
+```bash
+chive mark conf/emacs.d backed-up --command "cp '/mnt/nas/{path}' '{dest}'"               # once for each file
+chive mark conf/emacs.d backed-up --command "tar xf /mnt/nas/emacs.tar -C '{root}/conf'"  # once for the folder
+```
+
+A command that makes the whole tree must not name `{dest}`: `git clone <url>
+'{dest}'` said of a folder is run for each file, aimed at that file's path.
+Say `'{root}/conf/emacs.d'`. A file that turns up in the folder later is
+backed up on the owner's word, as any marked file is; `chive mark <file>
+needs-backup` says otherwise.
 
 `--recipe` calls any recipe in this machine's library; a recipe that is not
 there, a missing argument, or an argument the recipe does not take is refused
@@ -483,7 +507,7 @@ chive mark conf/emacs.d/init.el backed-up --command "cp ~/dotfiles/emacs.d/init.
 ```
 
 A mark works on a path in any state, including one that is not on this machine
-at all.
+at all. Such a path is one file's until a folder is found there.
 
 **The log is the interface.** The verbs are conveniences. The catalog is
 hand-editable TOML, and a mark written by hand is exactly as valid as one
@@ -573,7 +597,8 @@ anything:
   - a path the owner named is a hole, is `not-needed`, or is not in the archive.
 
 Entries that need the same command share it: one install per package, one clone
-per repository, however many files each restores. Commands are ordered by
+per repository, one run of a folder's recipe that does not name the file
+(D43), however many files each restores. Commands are ordered by
 recipe — packages, then repositories, then links, then the owner's commands —
 and by path within a recipe.
 
@@ -960,8 +985,8 @@ Mark fields:
   mark may carry one.
 - `removable` (boolean) — on a `not-needed` mark only.
 
-A `needs-backup` or `not-needed` mark speaks for its path and everything below
-it (D35).
+A mark speaks for its path and everything below it (D35, D43); `unmarked`
+hands both back to the folder above.
 
 Skipped fields: `path` (string) — as the scan saw it, relative to the root,
 and not necessarily writable as a catalog path, or a description such as "the
@@ -1076,7 +1101,8 @@ Recipes considered, and why each declined:
 Close a hole by saying how to back the file up, or that it is not needed:
   chive mark <path> backed-up --recipe <name> --arg <name>=<value>
   chive mark <path> backed-up --command '<shell command writing {dest}>'
-  chive mark <path> not-needed            (a folder speaks for everything in it)
+  chive mark <path> not-needed
+A folder speaks for every file in it, whichever of these you say about it.
 ```
 
 ### chive stats
@@ -1128,6 +1154,14 @@ marked: Downloads/installer.apk — not-needed, removable
 marked: Pictures — not-needed
   a folder; of the 1 file(s) in it:
           1 now not-needed, decided by owner
+```
+
+```
+marked: conf/emacs.d — backed-up
+  a folder; of the 3 file(s) in it:
+          3 now backed-up, decided by owner
+  run-command command=cp '/mnt/nas/{path}' '{dest}'
+  the recipe names {dest} or {path}, which are each file's own: it runs once for each file
 ```
 
 ```
@@ -1189,7 +1223,8 @@ chive import [--from <file>] [--replace] [--yes]
 
 Makes a catalog file this machine's catalog, marks included. It refuses while
 this machine already has one, unless `--replace` (D41). It lists the shell text
-the catalog carries and asks before going on, unless `--yes` (D40).
+the catalog carries — each command once, however many files carry it — and
+asks before going on, unless `--yes` (D40).
 
 ## Non-goals
 

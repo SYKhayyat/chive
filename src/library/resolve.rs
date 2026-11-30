@@ -88,9 +88,8 @@ impl Library {
         // itself. It is believed only where a declaration the owner loaded
         // on this machine says the same thing.
         let declared_here = self
-            .bindings()
-            .get(place.rel)
-            .is_some_and(|binding| binding.call == *call);
+            .binding_for(place.rel)
+            .is_some_and(|(_, binding)| binding.call == *call);
         if recipe.owner_only && decided_by == DecidedBy::Declaration && !declared_here {
             return Err(format!(
                 "`{}` is only ever the owner's to call. This entry says a declaration decided \
@@ -148,6 +147,33 @@ impl Library {
                 "are"
             }
         ))
+    }
+}
+
+impl Library {
+    /// Whether the commands `call` becomes depend on which file they are for.
+    /// Calls that do not come out the same for every file that carries them,
+    /// and a plan runs a command once however many files need it.
+    pub fn names_the_file(&self, call: &RecipeCall) -> bool {
+        let Some(recipe) = self.recipe(&call.recipe) else {
+            return false;
+        };
+        let of_the_file = |name: &str| name == "dest" || name == "path";
+        let names = |text: &str| {
+            template::tokens(text).into_iter().any(|token| {
+                of_the_file(token)
+                    || (!recipe.inside_root.iter().any(|a| a == token)
+                        && call.args.get(token).is_some_and(|value| {
+                            template::tokens(value).into_iter().any(of_the_file)
+                        }))
+            })
+        };
+        self.variants_of(recipe).iter().any(|variant| {
+            variant.steps.iter().any(|step| {
+                step.run.iter().any(|part| names(part))
+                    || step.unless_exists.as_deref().is_some_and(names)
+            })
+        })
     }
 }
 
@@ -538,6 +564,17 @@ mod resolve_tests {
             ]]
         );
         assert!(got.writes_dest);
+    }
+
+    #[test]
+    fn a_call_names_the_file_only_where_its_commands_differ_from_file_to_file() {
+        let lib = Library::builtin().unwrap();
+        let command = |text: &str| RecipeCall::new("run-command", [("command", text)]);
+        assert!(lib.names_the_file(&command("cp /nas/{path} '{dest}'")));
+        assert!(lib.names_the_file(&command("cp /nas/x '{dest}'")));
+        assert!(!lib.names_the_file(&command("tar xf /nas/x.tar -C '{root}/conf'")));
+        assert!(lib.names_the_file(&RecipeCall::new("relink", [("target", "/t")])));
+        assert!(!lib.names_the_file(&package("ripgrep", "brew")));
     }
 
     #[test]

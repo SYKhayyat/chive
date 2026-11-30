@@ -95,6 +95,8 @@ enum Command {
         args: Vec<String>,
         /// With backed-up: your own shell command. {dest} is the file's place
         /// on the machine that restores, {root} the directory restored into.
+        /// Said of a folder, it is the command of every file in it, and one
+        /// that names neither {dest} nor {path} runs once for them all.
         #[arg(long)]
         command: Option<String>,
         /// With not-needed: `chive clean` may delete it. Without this, a file
@@ -559,7 +561,8 @@ fn cmd_holes(app: &App, limit: usize) -> Result<i32> {
     println!("Close a hole by saying how to back the file up, or that it is not needed:");
     println!("  chive mark <path> backed-up --recipe <name> --arg <name>=<value>");
     println!("  chive mark <path> backed-up --command '<shell command writing {{dest}}>'");
-    println!("  chive mark <path> not-needed            (a folder speaks for everything in it)");
+    println!("  chive mark <path> not-needed");
+    println!("A folder speaks for every file in it, whichever of these you say about it.");
     print_skipped(&catalog, usize::MAX);
     Ok(0)
 }
@@ -651,7 +654,6 @@ fn cmd_mark(
     let root = PathBuf::from(&catalog.root);
     let typed = path;
     let path = &catalog_path_of(typed, &root)?;
-    let is_dir = std::fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.is_dir());
     let how = recipe.is_some() || command.is_some();
     if removable && state != "not-needed" {
         return Err(Error::Refused(format!(
@@ -659,13 +661,6 @@ fn cmd_mark(
         )));
     }
     let mark = match state {
-        "backed-up" | "guess-first" if is_dir => {
-            return Err(Error::Refused(format!(
-                "{typed} is a folder, and `{state}` is said of one file: a recipe rebuilds a \
-                 file, not a tree. Mark the files in it, or mark the folder `needs-backup` or \
-                 `not-needed`"
-            )));
-        }
         "backed-up" => {
             let call = match (recipe, command) {
                 (Some(recipe), None) => RecipeCall {
@@ -712,7 +707,7 @@ fn cmd_mark(
         "marked: {path} — {state}{}",
         if removable { ", removable" } else { "" }
     );
-    describe(&catalog, path);
+    describe(&catalog, &library, path);
     Ok(0)
 }
 
@@ -728,7 +723,7 @@ fn cmd_unmark(app: &App, path: &str) -> Result<i32> {
         Mark::plain(path, MarkKind::Unmarked),
     )?;
     println!("unmarked: {path}");
-    describe(&catalog, path);
+    describe(&catalog, &library, path);
     Ok(0)
 }
 
@@ -791,26 +786,39 @@ fn record(app: &App, mut catalog: Catalog, library: &Library, mark: Mark) -> Res
     Ok(catalog)
 }
 
-fn describe(catalog: &Catalog, path: &str) {
+fn describe(catalog: &Catalog, library: &Library, path: &str) {
     let below = format!("{path}/");
     let inside: Vec<_> = catalog
         .files()
         .iter()
         .filter(|e| e.path.starts_with(&below))
         .collect();
-    if catalog.by_path(path).is_none() && !inside.is_empty() {
+    let is_dir =
+        std::fs::symlink_metadata(Path::new(&catalog.root).join(path)).is_ok_and(|m| m.is_dir());
+    if catalog.by_path(path).is_none() && (is_dir || !inside.is_empty()) {
         let mut states: BTreeMap<String, usize> = BTreeMap::new();
         for e in &inside {
             *states
                 .entry(format!("{}, decided by {}", e.state(), e.decided_by))
                 .or_default() += 1;
         }
-        println!(
-            "  a folder; of the {} file(s) in it:",
-            thousands(inside.len())
-        );
+        match inside.len() {
+            0 => println!("  a folder with no files in it yet; what turns up in it is covered"),
+            n => println!("  a folder; of the {} file(s) in it:", thousands(n)),
+        }
         for (what, n) in states {
             println!("    {:>7} now {what}", thousands(n));
+        }
+        if let Some(call) = catalog.marks().latest(path).and_then(Mark::call) {
+            println!("  {call}");
+            println!(
+                "  {}",
+                if library.names_the_file(&call) {
+                    "the recipe names {dest} or {path}, which are each file's own: it runs once for each file"
+                } else {
+                    "the recipe names neither {dest} nor {path}: it runs once for the whole folder"
+                }
+            );
         }
         return;
     }
@@ -1495,16 +1503,22 @@ fn cmd_import(app: &App, from: Option<PathBuf>, replace: bool, yes: bool) -> Res
         )));
     }
     let library = app.library(&config)?;
-    let shell_text: Vec<(&str, &str)> = catalog
-        .files()
-        .iter()
-        .filter_map(|e| {
-            let call = e.recipe()?;
+    // One command may be the recipe of every file in a folder: it is shown
+    // once, however many files carry it.
+    let mut shell_text: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut shown: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in catalog.files() {
+        let text = e.recipe().and_then(|call| {
             let recipe = library.recipe(&call.recipe)?;
-            let text = recipe.shell_args.iter().find_map(|a| call.args.get(a))?;
-            Some((e.path.as_str(), text.as_str()))
-        })
-        .collect();
+            recipe.shell_args.iter().find_map(|a| call.args.get(a))
+        });
+        let Some(text) = text else { continue };
+        let at = *shown.entry(text.as_str()).or_insert_with(|| {
+            shell_text.push((text.as_str(), Vec::new()));
+            shell_text.len() - 1
+        });
+        shell_text[at].1.push(e.path.as_str());
+    }
     if !shell_text.is_empty() {
         println!(
             "This catalog carries {} shell {} of its own. Once it is imported they are this \
@@ -1512,8 +1526,11 @@ fn cmd_import(app: &App, from: Option<PathBuf>, replace: bool, yes: bool) -> Res
             thousands(shell_text.len()),
             plural(shell_text.len(), "command", "commands")
         );
-        for (path, text) in &shell_text {
-            println!("  {path}");
+        for (text, paths) in &shell_text {
+            match paths.len() - 1 {
+                0 => println!("  {}", paths[0]),
+                more => println!("  {} and {} more", paths[0], thousands(more)),
+            }
             println!("      {text}");
         }
         if !yes {

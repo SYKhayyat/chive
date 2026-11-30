@@ -3,11 +3,12 @@
 //! For one path, in order, the first that applies decides:
 //!
 //! 1. inside an ignored directory — not cataloged at all;
-//! 2. the owner's newest mark, if it pins a state;
+//! 2. the owner's newest mark, on the path or on the nearest folder above
+//!    it, if it pins a state;
 //! 3. one of the owner's rules;
-//! 4. a recipe: a `[[backup]]` row from a declaration, then whatever the
-//!    library's recipes propose — the other way round where the owner marked
-//!    the path `guess-first`;
+//! 4. a recipe: a `[[backup]]` row from a declaration, for the path or for
+//!    the nearest folder above it, then whatever the library's recipes
+//!    propose — the other way round where the owner's mark says `guess-first`;
 //! 5. provably dead — `not-needed`;
 //! 6. otherwise a hole, recorded with why each recipe declined.
 
@@ -178,7 +179,8 @@ impl<'a> Scanner<'a> {
             if walked.contains(path) || !within(path) {
                 continue;
             }
-            if let Some(e) = self.entry_for_unwalked(root, path, &governing)? {
+            let missing = Missing::from_forgetting(request.forget_missing);
+            if let Some(e) = self.decide_unwalked(root, path, &governing, missing)? {
                 out.files.push(e);
             }
             walked.insert(path.to_string());
@@ -202,37 +204,56 @@ impl<'a> Scanner<'a> {
     /// keep for it, or `None` when nothing would bring it back any more.
     fn still_owed(&self, root: &Path, old: &FileEntry, mark: Option<&Mark>) -> Option<FileEntry> {
         let was = old.recipe()?;
-        // The owner has since put the path, or a folder above it, in a state.
-        if mark.is_some_and(|m| m.mark.pins().is_some()) {
-            return None;
-        }
         let abs = root.join(&old.path);
         if std::fs::symlink_metadata(&abs).is_ok() {
             // Something is there; the walk just did not catalog it (it sits
             // in a directory that is now ignored).
             return None;
         }
-        let asked = self.ladder.ask_absent(&abs);
-        // Evidence that survives the file decides: a package manager's
-        // records, a pushed branch. Where the recipe that claimed it can no
-        // longer be asked — a link, a repository deleted whole — what it said
-        // last time stands.
-        let call = match asked.claim {
-            Some(call) => call,
-            None if asked.could_not_say.contains(&was.recipe) => was.clone(),
-            None => return None,
-        };
-        Some(FileEntry {
+        let owed = |call, decided_by, declaration| FileEntry {
             path: old.path.clone(),
             decision: Decision::BackedUp(call),
-            decided_by: DecidedBy::Chive,
-            declaration: None,
+            decided_by,
+            declaration,
             category: old.category,
             seen: Seen {
                 present: false,
                 ..old.seen.clone()
             },
-        })
+        };
+        // A path with a mark of its own was decided before this was asked, so
+        // a mark that pins a state here is a folder's. Its recipe is the
+        // file's recipe; any other state the owner gave the folder owes
+        // nothing.
+        if let Some(folder) = mark.filter(|m| m.mark.pins().is_some()) {
+            let call = folder
+                .call()
+                .filter(|_| may_hold_files(root, &folder.path))?;
+            return Some(owed(call, DecidedBy::Owner, None));
+        }
+        let declared = self
+            .library
+            .binding_for(&old.path)
+            .filter(|(folder, _)| may_hold_files(root, folder))
+            .map(|(_, b)| (b.call.clone(), DecidedBy::Declaration, Some(b.from.clone())));
+        // Evidence that survives the file decides: a package manager's
+        // records, a pushed branch. Where the recipe that claimed it can no
+        // longer be asked — a link, a repository deleted whole — what it said
+        // last time stands.
+        let guessed = || {
+            let asked = self.ladder.ask_absent(&abs);
+            let stands = asked.could_not_say.contains(&was.recipe);
+            asked
+                .claim
+                .or_else(|| stands.then(|| was.clone()))
+                .map(|call| (call, DecidedBy::Chive, None))
+        };
+        let (call, decided_by, declaration) =
+            match mark.is_some_and(|m| m.mark == MarkKind::GuessFirst) {
+                true => guessed().or(declared),
+                false => declared.or_else(guessed),
+            }?;
+        Some(owed(call, decided_by, declaration))
     }
 
     /// What a path the walk does not reach is: one that is not on this
@@ -245,10 +266,29 @@ impl<'a> Scanner<'a> {
         rel: &str,
         governing: &Governing<'_>,
     ) -> Result<Option<FileEntry>> {
+        self.decide_unwalked(root, rel, governing, Missing::Kept)
+    }
+
+    fn decide_unwalked(
+        &self,
+        root: &Path,
+        rel: &str,
+        governing: &Governing<'_>,
+        missing: Missing,
+    ) -> Result<Option<FileEntry>> {
         if !governing.names(rel) && !self.library.bindings().contains_key(rel) {
             return Ok(None);
         }
-        self.entry_for(root, rel, governing.of(rel))
+        self.decide(root, rel, governing.of(rel), missing)
+    }
+
+    /// Whether the catalog owes a file below `rel`: what makes a path that is
+    /// not on this machine a folder rather than a file.
+    fn owes_a_file_below(&self, rel: &str) -> bool {
+        self.owed.iter().any(|owed| {
+            owed.strip_prefix(rel)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
     }
 
     /// What one path is, right now. `None` when it is not on this machine and
@@ -264,6 +304,16 @@ impl<'a> Scanner<'a> {
         rel: &str,
         mark: Option<&Mark>,
     ) -> Result<Option<FileEntry>> {
+        self.decide(root, rel, mark, Missing::Kept)
+    }
+
+    fn decide(
+        &self,
+        root: &Path,
+        rel: &str,
+        mark: Option<&Mark>,
+        missing: Missing,
+    ) -> Result<Option<FileEntry>> {
         let abs = root.join(rel);
         let meta = std::fs::symlink_metadata(&abs).ok();
         let seen = see(meta.as_ref());
@@ -277,11 +327,14 @@ impl<'a> Scanner<'a> {
             seen: seen.clone(),
         };
 
-        let recipe_of_its_own = mark.is_some_and(|m| m.mark == MarkKind::BackedUp);
-        if meta.as_ref().is_some_and(|m| m.is_dir()) && !recipe_of_its_own {
-            // A directory is where files are, not a file: what the owner said
-            // about it is recorded on each file inside.
-            return Ok(None);
+        // A directory is where files are, not a file: what the owner said
+        // about it is recorded on each file inside. One that is gone is still
+        // one while the catalog owes the files that were in it.
+        let was_a_folder = || missing == Missing::Kept && self.owes_a_file_below(rel);
+        match &meta {
+            Some(meta) if meta.is_dir() => return Ok(None),
+            None if was_a_folder() => return Ok(None),
+            _ => {}
         }
 
         if let Some((mark, state)) = mark.and_then(|m| Some((m, m.mark.pins()?))) {
@@ -312,9 +365,8 @@ impl<'a> Scanner<'a> {
 
         let declared = self
             .library
-            .bindings()
-            .get(rel)
-            .map(|b| (b.call.clone(), DecidedBy::Declaration, Some(b.from.clone())));
+            .binding_for(rel)
+            .map(|(_, b)| (b.call.clone(), DecidedBy::Declaration, Some(b.from.clone())));
         let guessed = asked.claim.clone().map(|c| (c, DecidedBy::Chive, None));
         let guess_first = mark.is_some_and(|m| m.mark == MarkKind::GuessFirst);
         let recipe = if guess_first {
@@ -378,6 +430,28 @@ impl Scanner<'_> {
         let spelled = crate::probe::symlink::portable_target(&target, root, home.as_deref());
         Some(crate::model::RecipeCall::new(recipe, [("target", spelled)]))
     }
+}
+
+/// What a scan does with the backed-up files that are gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Kept,
+    Forgotten,
+}
+
+impl Missing {
+    fn from_forgetting(forget_missing: bool) -> Self {
+        match forget_missing {
+            true => Missing::Forgotten,
+            false => Missing::Kept,
+        }
+    }
+}
+
+/// Whether files can be below `folder`: it is a directory, or it is gone. A
+/// file that has taken a folder's place holds nothing.
+fn may_hold_files(root: &Path, folder: &str) -> bool {
+    std::fs::symlink_metadata(root.join(folder)).map_or(true, |m| m.is_dir())
 }
 
 fn see(meta: Option<&std::fs::Metadata>) -> Seen {

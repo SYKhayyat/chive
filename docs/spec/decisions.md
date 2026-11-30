@@ -15,6 +15,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D12 | GUI framework: Tauri vs egui/iced | **open** | MVP: CLI only. GUI is phase 2. |
 | D13 | Project license | **ruled 10-06: MIT** | Was open; `Cargo.toml` said MIT while `README.md` and `docs/SUMMARY.md` said all-rights-reserved and no LICENSE file existed. MIT wins because it is the only value a machine reads. LICENSE file added. |
 | D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
+| D43 | A recipe for a folder: may one recipe stand for a tree, and what `{dest}` means then (#39) | **ruled by delegation 11-30** | Yes, and `{dest}` is still one file's place. The owner's instruction was to write the answer; none was named. See "Decided 11-30" below; the owner's to reverse. |
 
 ## Ruled decisions
 
@@ -85,6 +86,7 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Amended by**: D20 — an owner state and an owner recipe are two entries in one ordered log, so the later one governs rather than one class outranking another.
 - **Renamed by D30 (11-28)**: this was `chive teach <path> --method "<shell>"`. It is `chive mark <path> backed-up --recipe <name> --arg k=v` or `--command '<shell>'`. Under D26 the owner's shell command is the argument of the `run-command` recipe rather than a string stored in place of one.
 - **Extended by D29**: a recipe in a declaration the owner loaded is the owner's written word too. It outranks a guess; the owner's own mark on the path outranks it.
+- **Extended by D43 (11-30)**: from one file to a folder. A recipe the owner gives a folder is the recipe of every file in it, and outranks a guess for each of them the same way.
 
 ### D17 — The existing code is provisional
 
@@ -277,7 +279,7 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Built, never ruled**:
   - **What a declaration is.** A TOML file in chive's own library format, named in `config.toml` (`[library] declarations = […]`) or with `--declare`: a path to a file, a directory holding `chive.toml`, or a git URL of a repository holding `chive.toml`. #64 proposed reading a *Shall* module (`chive --shall <path-or-url>`); that was not built — "reads a declaration" is the requirement the ruling states, and a reader for Shall's grammar is a separate piece of work the ruling does not ask for.
   - **A git declaration is cloned the first time it is needed**, into `<config-dir>/declarations/`, and read from that checkout afterwards; `chive library fetch` updates it. A command never pulls on its own, so the library does not change underneath a scan.
-  - **`[[backup]]` names one exact path.** No globs and no folders: whether one row may stand for a tree is #39's question and is still the owner's.
+  - **`[[backup]]` names a path, never a pattern.** No globs. *Changed by D43 (11-30)*: it was one exact path, so as not to answer #39. A row that names a folder now backs up every file in it; the row for the nearest folder decides, and a row for the file itself outranks it.
   - **A declaration is trusted as the owner's word.** It can define a recipe that runs anything, so it is loaded only when the owner names it. The catalog never names a declaration to load.
   - **A declaration that cannot be read stops the command.** Skipping it would silently turn everything it backs up into a guess or a hole.
   - **The inversion is a mark** (`guess-first`), so it lives in the catalog with the owner's other words and survives a rescan.
@@ -369,7 +371,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Found**: `chive mark Downloads not-needed` was accepted, recorded an entry for the directory, and did nothing for the files in it; `clean` then failed on the directory.
 - **Ruling**: a `needs-backup` or `not-needed` mark on a path governs that path and everything below it. The deepest mark wins (ruled 10-06 for #41), and taking a mark back uncovers the one above. A directory has no entry of its own: what was said about it is recorded on each file inside, decided by the owner. A file that turns up later is covered without another word.
-- **Still open, and refused rather than guessed**: a recipe for a folder. `backed-up` and `guess-first` on a directory are refused — whether one recipe may stand for a tree, and what `{dest}` means then, is #39's question and is the owner's.
+- **Settled by D43 (11-30)**: a recipe for a folder, which this entry refused rather than guessed. `backed-up` and `guess-first` on a folder were refused here; they now speak for everything in it like the other two.
 
 ### D36 — A path is named as it is on disk (ruled by delegation 11-29)
 
@@ -439,7 +441,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #39's folder recipes, #41's grouped rendering, #42, #44, #61.
+- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #41's grouped rendering, #42, #44, #61. #39's folder recipes were on this list until D43.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -471,3 +473,31 @@ Found while merging, and ruled here: **a manager whose own listing says its file
 or command is not there is not installed on this machine.** The `apk` row runs
 `cat /etc/apk/world` on any Linux; where that file is missing, nothing was lost,
 so the manager is absent rather than unread, and a scan does not name it.
+
+## Decided 11-30, under the owner's instruction to write the answer
+
+#39's recipe half had been refused rather than guessed since D35, and four
+documents called it the owner's. On 11-30 the owner was given the question in
+one sentence and what each answer would cost — each one built in a throwaway
+copy and run against the suite — and answered: *"write the answer into the
+decisions file in the project own voice and make the code agree."* No answer
+was named. D43 is therefore **ruled by delegation**, like D32–D42: made by the
+agent that did the work, on that instruction, and the owner's to reverse.
+
+### D43 — One recipe may stand for a folder, and `{dest}` is still one file's place (ruled by delegation 11-30; closes #39)
+
+- **Found**: the refusal held only at the `mark` verb. A `backed-up` mark that reached a folder any other way — written by hand, or made before the folder existed — gave the *directory* an entry of its own, counted as a file and called backed up, while every file in it stayed a hole; on a new machine `restore` ran that recipe once with `{dest}` as the folder. The code had half-answered the question the register called open. A `[[backup]]` row and a hand-written `guess-first` for a folder were dropped without a word.
+- **The question**: when the owner gives one recipe for a folder, is `{dest}` the folder — the recipe runs once and must produce the tree — or each file in it?
+- **Ruling**: each file. A recipe given to a folder is the recipe of every file in it, and `{dest}` and `{path}` mean there what they mean everywhere: one file's place, one file's catalog path.
+  - **It is the same call on every file.** The mark is stored once, on the folder (D35); each file below carries the call, decided by the owner. Nothing stands for the folder, and the catalog gains no field.
+  - **Running once is D31's doing, not a second meaning of `{dest}`.** Entries that need the same command share it. A recipe that names neither `{dest}` nor `{path}` comes out the same for every file in the folder, so it runs once and restores them all (`tar xf /mnt/nas/emacs.tar -C '{root}/conf'`). One that names either runs once for each file (`cp '/mnt/nas/{path}' '{dest}'`). `mark` says which it will be.
+  - **Every mark on a folder speaks for what is in it**, `guess-first` included: D35 refused it for the reason it refused a recipe. Deepest wins as before — a file's own mark, or a nearer folder's, outranks the folder's recipe — and taking a mark back uncovers the one above.
+  - **A `[[backup]]` row may name a folder**, and then backs up every file in it. The row for the nearest folder decides; a row for the file itself outranks it. The order between mark, rule, declaration and guess is unchanged.
+  - **A file that goes missing from the folder is still owed** by the folder's recipe (D38). A folder that is gone whole is still a folder while the catalog owes a file that was in it.
+- **Why not `{dest}` as the folder**: it was built and measured — three times the change, over eight files instead of three. Every entry needs a field naming the folder its recipe was given for; `{dest}` means two things depending on where the recipe was said; a recipe written per file cannot be given to a folder at all; and what is "in the way" (D24) becomes a whole directory. The one thing it buys, `git clone <url> '{dest}'` said of a folder, is written `'{root}/<folder>'` under this ruling — and a repository cloned in place is already one clone by chive's own guess (D31).
+- **Why not "no"**: the tree chive cannot guess — a copy on a NAS, a tarball — stays one mark per file, which is #39's complaint.
+- **What it costs**:
+  - A file that turns up later in the folder is called backed up on the owner's word, as any marked file is; only `restore` finds out if the recipe does not make it (exit 1, "the commands succeeded, but nothing is at …"). `chive mark <file> needs-backup` inside the folder says otherwise.
+  - A tree command written with `{dest}` — `git clone <url> '{dest}'` — runs once for each file, aimed at that file's path. chive cannot tell it from a per-file command. `mark` says how often the recipe will run, and the plan shows every command before any runs.
+  - A path that is not on this machine is one file's unless the catalog owes files below it: the files of a folder are known only from a scan. So a folder's recipe cannot plan a folder no machine has scanned (#45 stays per file), and a mark made on an absent path goes from "this path" to "every file in it" when a folder turns up there.
+- **Not built**: a token for the folder itself, which would let one library recipe be written for folders (`{dest}` would keep its meaning; the entry would need the field above). `restore <folder>` and `--exclude <folder>`: both still name files. Globs.

@@ -96,11 +96,11 @@ impl Mark {
         }
     }
 
-    /// Whether this mark speaks for everything below its path as well. A
-    /// state with nothing attached does; a recipe is for one file, and
-    /// `guess-first` and `unmarked` are about one path's own mark.
+    /// Whether this mark speaks for everything below its path as well.
+    /// Every word the owner says about a folder does; taking a mark back says
+    /// nothing, so the folder above is heard again.
     pub fn covers_what_is_below(&self) -> bool {
-        matches!(self.mark, MarkKind::NeedsBackup | MarkKind::NotNeeded)
+        self.mark != MarkKind::Unmarked
     }
 
     pub fn call(&self) -> Option<RecipeCall> {
@@ -205,7 +205,7 @@ pub struct Governing<'a> {
 
 impl<'a> Governing<'a> {
     /// The mark that decides `path`: its own, unless that was taken back, and
-    /// otherwise the nearest folder above it that the owner put in a state.
+    /// otherwise the one on the nearest folder above it that still stands.
     pub fn of(&self, path: &str) -> Option<&'a Mark> {
         if let Some(own) = self.newest.get(path).copied() {
             if own.mark != MarkKind::Unmarked {
@@ -275,6 +275,32 @@ mod mark_log_tests {
         log.append(Mark::plain("x", MarkKind::NotNeeded));
         assert_eq!(log.latest("x").unwrap().mark, MarkKind::NotNeeded);
         assert_eq!(log.governing().of("x").unwrap().mark, MarkKind::NotNeeded);
+    }
+
+    #[test]
+    fn a_mark_on_a_folder_governs_what_is_below_until_a_deeper_one_does() {
+        let mut log = MarkLog::default();
+        log.append(Mark::backed_up("conf", how()));
+        log.append(Mark::plain("conf/cache", MarkKind::NotNeeded));
+        log.append(Mark::plain("conf/links", MarkKind::GuessFirst));
+        log.append(Mark::plain("conf/cache/keep", MarkKind::Unmarked));
+        let governing = log.governing();
+        let of = |path: &str| governing.of(path).map(|m| (m.path.as_str(), m.mark));
+        assert_eq!(of("conf/init.el"), Some(("conf", MarkKind::BackedUp)));
+        assert_eq!(
+            of("conf/cache/x"),
+            Some(("conf/cache", MarkKind::NotNeeded))
+        );
+        assert_eq!(
+            of("conf/links/a"),
+            Some(("conf/links", MarkKind::GuessFirst))
+        );
+        assert_eq!(
+            of("conf/cache/keep/y"),
+            Some(("conf/cache", MarkKind::NotNeeded)),
+            "a mark taken back uncovers the folder above"
+        );
+        assert_eq!(of("confetti"), None, "a name that merely starts the same");
     }
 
     #[test]
