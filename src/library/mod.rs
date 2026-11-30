@@ -643,6 +643,40 @@ mod library_tests {
     }
 
     #[test]
+    fn the_spec_names_the_managers_of_each_kind_as_the_rows_do() {
+        let spec = include_str!("../../docs/spec/target-state.md").replace('\n', " ");
+        let named_between = |opens: &str, closes: &str| -> Vec<String> {
+            let upto = spec.split_once(closes).expect(closes).0;
+            let sentence = upto.rsplit_once(opens).expect(opens).1;
+            sentence
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let lib = Library::builtin().unwrap();
+        let rows = |shared: bool| -> Vec<&str> {
+            lib.managers()
+                .iter()
+                .filter(|m| (m.kind() == "system") == shared)
+                .map(|m| m.name.as_str())
+                .collect()
+        };
+        assert_eq!(
+            named_between("by a different manager. ", " share the kind `system`"),
+            rows(true)
+        );
+        assert_eq!(
+            named_between("the one that found it. ", " are kinds of their own"),
+            rows(false)
+        );
+        for own in lib.managers().iter().filter(|m| m.kind() != "system") {
+            assert_eq!(own.kind(), own.name);
+        }
+    }
+
+    #[test]
     fn the_ladder_is_the_order_of_the_rows() {
         let lib = Library::builtin().unwrap();
         let ladder: Vec<_> = lib

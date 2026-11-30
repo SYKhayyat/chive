@@ -172,6 +172,62 @@ fn stats_lead_with_the_holes() {
 }
 
 #[test]
+#[cfg(unix)]
+fn stats_adds_the_lines_the_spec_says_it_may_and_no_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let after_the_counts = |stats: &str| -> Vec<String> {
+        stats
+            .lines()
+            .skip_while(|l| !l.contains("`chive clean` may remove"))
+            .skip(1)
+            .map(str::to_string)
+            .collect()
+    };
+
+    let plain = Env::new("holes_stats_nothing_more");
+    plain.put("notes.txt", "x");
+    plain.scan();
+    let nothing_more = after_the_counts(&plain.ok(&["stats"]));
+    assert!(nothing_more.is_empty(), "{nothing_more:?}");
+
+    let env = Env::with_tools("holes_stats_more", &["pm-owner", "pm-list"]);
+    env.installed("ripgrep");
+    let notes = env.put("notes.txt", "x");
+    let link = env.symlink("link", &notes);
+    env.put("locked/secret.txt", "x");
+    let locked = env.home.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    env.scan();
+    std::fs::remove_file(link).unwrap();
+    env.scan();
+    let stats = env.ok(&["stats"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let more = after_the_counts(&stats);
+    let about = [
+        "backed up but not here:",
+        "installed packages:",
+        "not accounted for:",
+    ];
+    assert_eq!(more.len(), about.len(), "{stats}");
+    for (line, about) in more.iter().zip(about) {
+        assert!(line.contains(about), "{stats}");
+    }
+
+    let spec = include_str!("../docs/spec/target-state.md");
+    let promised = spec
+        .lines()
+        .find(|l| l.contains("more lines appear when they apply"))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|word| {
+            ["No", "One", "Two", "Three", "Four", "Five"]
+                .iter()
+                .position(|n| *n == word)
+        });
+    assert_eq!(promised, Some(more.len()), "target-state.md, `chive stats`");
+}
+
+#[test]
 fn status_lists_by_state_with_the_recipe_under_each_backed_up_file() {
     let env = a_home_with_holes("holes_status");
     env.ok(&["mark", "opt/unowned/data.bin", "not-needed"]);

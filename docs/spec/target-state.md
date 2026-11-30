@@ -266,12 +266,12 @@ program is on `PATH` is looked up once per scan, not once per file.
 `list` + `list_match` is how a manager says what the owner installed on purpose
 (D42) — see "Installed packages" below.
 
-`kind` is what makes one entry restorable by a different manager. `apt`,
-`pacman`, `dnf`, `apk`, `xbps` and `brew` share the kind `system`: a package one
-of them found is installed by whichever of them the target has, preferring the
-one that found it. `cargo` and `go` are kinds of their own — a crate name means
-nothing to `apt` — so a crate is refused on a machine without `cargo` rather
-than handed to another manager.
+`kind` is what makes one entry restorable by a different manager. `dpkg`,
+`pacman`, `rpm`, `dnf`, `apk`, `xbps` and `brew` share the kind `system`: a
+package one of them found is installed by whichever of them the target has,
+preferring the one that found it. `cargo` and `go` are kinds of their own — a
+crate name means nothing to `dpkg` — so a crate is refused on a machine without
+`cargo` rather than handed to another manager.
 
 Shipped managers: `dpkg`, `pacman`, `rpm`, `dnf`, `apk`, `xbps` (Linux system
 packages), `brew` (any of Homebrew's Cellars), `cargo` (`~/.cargo/bin`) and `go`
@@ -1099,8 +1099,9 @@ Catalog: 8 files
     `chive clean` may remove     2
 ```
 
-Two more lines appear when they apply: how many backed-up files are not on
-this machine, and how many paths the last scan could not account for.
+Three more lines appear when they apply: how many backed-up files are not on
+this machine, how many installed packages the archive records (D42), and how
+many paths the last scan could not account for.
 
 ### chive mark / chive unmark
 

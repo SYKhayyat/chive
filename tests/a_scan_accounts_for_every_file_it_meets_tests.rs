@@ -86,3 +86,45 @@ fn directories_ignored_by_name_are_counted_out_loud() {
     assert!(out.contains("build x1"), "{out}");
     assert!(out.contains("thesis/build"), "{out}");
 }
+
+/// Which of the paragraphs a scan adds below its counts `text` holds, in the
+/// order it holds them.
+fn paragraphs_below_the_counts(text: &str) -> Vec<&'static str> {
+    const OPENS_WITH: [(&str, &str); 4] = [
+        ("not here any more", "missing"),
+        ("Recorded ", "packages"),
+        ("Not accounted for", "skipped"),
+        ("Not looked inside", "ignored"),
+    ];
+    text.lines()
+        .filter_map(|line| OPENS_WITH.iter().find(|(opens, _)| line.contains(opens)))
+        .map(|(_, paragraph)| *paragraph)
+        .collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_scan_says_what_it_has_to_add_in_the_order_the_spec_shows() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::with_tools("account_paragraph_order", &["pm-owner", "pm-list"]);
+    env.installed("ripgrep");
+    let notes = env.put("notes.txt", "x");
+    let link = env.symlink("link", &notes);
+    env.put("app/node_modules/x.js", "x");
+    env.put("locked/secret.txt", "x");
+    let locked = env.home.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    env.scan();
+    std::fs::remove_file(link).unwrap();
+    let out = env.scan();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let spec = include_str!("../docs/spec/target-state.md");
+    let example = spec
+        .split("```")
+        .find(|block| block.trim_start().starts_with("Scanned "))
+        .expect("target-state.md shows what `chive scan` prints");
+    let shown = paragraphs_below_the_counts(example);
+    assert_eq!(shown.len(), 4, "{example}");
+    assert_eq!(paragraphs_below_the_counts(&out), shown, "{out}");
+}

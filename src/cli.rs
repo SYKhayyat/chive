@@ -357,6 +357,19 @@ fn cmd_scan(app: &App, root: &Path, options: &ScanOptions, to: Option<PathBuf>) 
             thousands(removable)
         );
     }
+    if !scanned.missing.is_empty() {
+        let n = scanned.missing.len();
+        println!();
+        println!(
+            "{} backed-up {} not here any more. `chive restore` rebuilds {}, \
+             `chive status --missing` lists {}, `chive scan --forget-missing` drops {}.",
+            thousands(n),
+            plural(n, "file is", "files are"),
+            plural(n, "it", "them"),
+            plural(n, "it", "them"),
+            plural(n, "it", "them"),
+        );
+    }
     if !catalog.packages().is_empty() {
         let mut per_manager: BTreeMap<&str, usize> = BTreeMap::new();
         for p in catalog.packages() {
@@ -373,19 +386,6 @@ fn cmd_scan(app: &App, root: &Path, options: &ScanOptions, to: Option<PathBuf>) 
                 .map(|(m, n)| format!("{m} {}", thousands(*n)))
                 .collect::<Vec<_>>()
                 .join(", ")
-        );
-    }
-    if !scanned.missing.is_empty() {
-        let n = scanned.missing.len();
-        println!();
-        println!(
-            "{} backed-up {} not here any more. `chive restore` rebuilds {}, \
-             `chive status --missing` lists {}, `chive scan --forget-missing` drops {}.",
-            thousands(n),
-            plural(n, "file is", "files are"),
-            plural(n, "it", "them"),
-            plural(n, "it", "them"),
-            plural(n, "it", "them"),
         );
     }
     print_skipped(catalog, 10);
