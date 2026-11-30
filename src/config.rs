@@ -132,9 +132,10 @@ pub enum RootScope {
     Any,
 }
 
-/// `config.toml`'s two judgement-call surfaces (D24, D25). Both default to the
-/// strict answer, and both are three-level so the escape hatch is named rather
-/// than implied by a boolean's absence.
+/// `config.toml`'s two judgement-call surfaces (D24, D25). Both are three-level
+/// so the escape hatch is named rather than implied by a boolean's absence.
+/// `overwrite` defaults to its strictest level; `root_scope` to `warn`, for the
+/// reason on [`RootScope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -345,6 +346,27 @@ mod config_tests {
         // machine's root, so refusing outside-home by default would break the
         // migration chive exists for (D25).
         assert_eq!(c.root_scope(), RootScope::Warn);
+    }
+
+    #[test]
+    fn the_rulings_mark_as_default_the_level_the_code_defaults_to() {
+        // D24 and D25 each carry a table of levels with one marked
+        // `(default)`; a table that names another level than the code's is a
+        // ruling nobody is following.
+        let decisions = include_str!("../docs/spec/decisions.md");
+        let marked: Vec<&str> = decisions
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("| `"))
+            .filter_map(|rest| rest.split_once("` (default) |"))
+            .map(|(level, _)| level)
+            .collect();
+
+        let level = |v: toml::Value| v.as_str().unwrap().to_string();
+        let defaults = [
+            level(toml::Value::try_from(Overwrite::default()).unwrap()),
+            level(toml::Value::try_from(RootScope::default()).unwrap()),
+        ];
+        assert_eq!(marked, defaults, "decisions.md, D24 and D25");
     }
 
     #[test]
