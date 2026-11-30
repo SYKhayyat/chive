@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{Catalog, home_dir, real_path, toml};
+use crate::clean::{self, CleanPlan};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::library::source::Declaration;
@@ -261,6 +262,37 @@ impl App {
             next.with_subtree(rel, below.files)
         })
     }
+
+    /// Remove what `plan` lists, and return the catalog as the next scan
+    /// would write it for the paths that are gone.
+    pub fn clean(&self, catalog: &Catalog, library: &Library, plan: &CleanPlan) -> Result<Cleaned> {
+        let root = PathBuf::from(&catalog.root);
+        let config = self.config()?;
+        // Nothing is deleted until the scanner exists: settings that cannot
+        // be read must stop a clean while it is still only a plan.
+        self.scanner(library, &config, &root, &[], catalog.files(), |scanner| {
+            let (gone, failed) = clean::execute(plan);
+            let governing = catalog.marks().governing();
+            let mut next = catalog.without(&gone.iter().map(String::as_str).collect());
+            for rel in &gone {
+                if let Some(entry) = scanner.entry_for_unwalked(&root, rel, &governing)? {
+                    next.upsert(entry)?;
+                }
+            }
+            Ok(Cleaned {
+                catalog: next,
+                gone,
+                failed,
+            })
+        })
+    }
+}
+
+/// What a clean removed, what it could not and why, and the catalog after it.
+pub struct Cleaned {
+    pub catalog: Catalog,
+    pub gone: Vec<String>,
+    pub failed: Vec<(String, String)>,
 }
 
 /// How a scan is asked for.

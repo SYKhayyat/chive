@@ -26,8 +26,10 @@ pub fn plan(catalog: &Catalog, root: &Path) -> CleanPlan {
             plan.outside.push(e.path.clone());
             continue;
         };
-        let occupied = std::fs::symlink_metadata(&abs).is_ok();
-        if e.decided_by == DecidedBy::Chive && occupied && !dead::is_dangling_link(&abs) {
+        if std::fs::symlink_metadata(&abs).is_err() {
+            continue;
+        }
+        if e.decided_by == DecidedBy::Chive && !dead::is_dangling_link(&abs) {
             plan.no_longer_dead.push(e.path.clone());
             continue;
         }
@@ -37,7 +39,8 @@ pub fn plan(catalog: &Catalog, root: &Path) -> CleanPlan {
 }
 
 /// Remove the planned files. Returns the paths that are gone and the ones that
-/// could not be removed, with why. A path already absent counts as gone.
+/// could not be removed, with why. A path that went away after the plan was
+/// made counts as gone.
 pub fn execute(plan: &CleanPlan) -> (Vec<String>, Vec<(String, String)>) {
     let mut gone = Vec::new();
     let mut failed = Vec::new();
@@ -130,7 +133,7 @@ mod clean_tests {
         );
         let p = plan(&c, root);
         let remove: Vec<_> = p.remove.iter().map(|(rel, _)| rel.as_str()).collect();
-        assert_eq!(remove, ["still-dead", "vanished"]);
+        assert_eq!(remove, ["still-dead"]);
         assert_eq!(p.no_longer_dead, ["repaired", "replaced"]);
         execute(&p);
         assert_eq!(
@@ -139,6 +142,26 @@ mod clean_tests {
         );
         assert!(std::fs::symlink_metadata(root.join("repaired")).is_ok());
         assert!(std::fs::symlink_metadata(root.join("still-dead")).is_err());
+    }
+
+    #[test]
+    fn a_path_that_is_not_on_this_machine_is_not_a_file_to_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("junk"), "x").unwrap();
+        let c = catalog(
+            root,
+            vec![
+                entry("junk", Decision::removable(), DecidedBy::Owner),
+                entry("marked-ahead", Decision::removable(), DecidedBy::Owner),
+                entry("matched-once", Decision::removable(), DecidedBy::Rule),
+                entry("was-a-dead-link", Decision::removable(), DecidedBy::Chive),
+            ],
+        );
+        let p = plan(&c, root);
+        let remove: Vec<_> = p.remove.iter().map(|(rel, _)| rel.as_str()).collect();
+        assert_eq!(remove, ["junk"]);
+        assert!(p.no_longer_dead.is_empty() && p.outside.is_empty());
     }
 
     #[test]

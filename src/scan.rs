@@ -21,7 +21,7 @@ use crate::catalog::{Skipped, escape_reason};
 use crate::config::Config;
 use crate::error::Result;
 use crate::library::Library;
-use crate::mark::{Mark, MarkKind, MarkLog};
+use crate::mark::{Governing, Mark, MarkKind, MarkLog};
 use crate::model::{DecidedBy, Decision, FileEntry, Seen, State, classify};
 use crate::probe::{Asked, Ladder, dead};
 use crate::rules::{self, Rules, Says};
@@ -178,7 +178,7 @@ impl<'a> Scanner<'a> {
             if walked.contains(path) || !within(path) {
                 continue;
             }
-            if let Some(e) = self.entry_for(root, path, governing.of(path))? {
+            if let Some(e) = self.entry_for_unwalked(root, path, &governing)? {
                 out.files.push(e);
             }
             walked.insert(path.to_string());
@@ -233,6 +233,22 @@ impl<'a> Scanner<'a> {
                 ..old.seen.clone()
             },
         })
+    }
+
+    /// What a path the walk does not reach is: one that is not on this
+    /// machine, or sits where the walk does not go. `None` unless the owner
+    /// spoke for the path by name, with a mark of its own or a `[[backup]]`
+    /// row: a folder's mark and a rule are about the files that are there.
+    pub fn entry_for_unwalked(
+        &self,
+        root: &Path,
+        rel: &str,
+        governing: &Governing<'_>,
+    ) -> Result<Option<FileEntry>> {
+        if !governing.names(rel) && !self.library.bindings().contains_key(rel) {
+            return Ok(None);
+        }
+        self.entry_for(root, rel, governing.of(rel))
     }
 
     /// What one path is, right now. `None` when it is not on this machine and

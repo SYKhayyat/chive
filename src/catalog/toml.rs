@@ -63,6 +63,7 @@ struct TomlFile {
     category: Option<Category>,
     #[serde(default = "default_present", skip_serializing_if = "is_true")]
     present: bool,
+    #[serde(default)]
     size: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modified: Option<String>,
@@ -373,6 +374,35 @@ mod toml_tests {
         ] {
             let text = with_file(&format!("{base}{bad}"));
             assert!(from_str(&text, Path::new("t.toml")).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_hand_written_entry_needs_only_its_path_its_state_and_who_decided() {
+        let required = [
+            "path = \"a\"\n",
+            "state = \"needs-backup\"\n",
+            "decided_by = \"owner\"\n",
+        ];
+        let c = from_str(&with_file(&required.concat()), Path::new("t.toml")).unwrap();
+        let entry = c.by_path("a").unwrap();
+        assert_eq!(entry.decision, Decision::hole());
+        assert_eq!(entry.category, None);
+        assert_eq!(
+            entry.seen,
+            Seen {
+                present: true,
+                size: 0,
+                modified: None,
+            }
+        );
+
+        for left_out in required {
+            let rest: String = required.into_iter().filter(|l| *l != left_out).collect();
+            assert!(
+                from_str(&with_file(&rest), Path::new("t.toml")).is_err(),
+                "loaded without {left_out}"
+            );
         }
     }
 

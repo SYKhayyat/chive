@@ -216,7 +216,6 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
         Command::Status { .. }
         | Command::Holes { .. }
         | Command::Stats
-        | Command::Export { .. }
         | Command::Library {
             sub: None | Some(LibraryCmd::Show),
         }
@@ -225,6 +224,8 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
         }
         | Command::Restore { dry_run: true, .. }
         | Command::Clean { dry_run: true, .. } => None,
+        // Without `--to`, an export rewrites the store's own catalog.
+        Command::Export { to: Some(to) } if !app.store.holds(to) => None,
         _ => Some(app.store.lock()?),
     };
     match cli.command {
@@ -1274,6 +1275,8 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
         println!("nothing to remove");
         return Ok(0);
     }
+    let config = app.config()?;
+    let library = app.library(&config)?;
     if !force {
         list(&plan);
         if !confirm(&format!("Remove {} file(s)? [y/N] ", plan.remove.len())) {
@@ -1281,14 +1284,13 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
             return Ok(0);
         }
     }
-    let (gone, failed) = clean::execute(&plan);
-    let gone_set = gone.iter().map(String::as_str).collect();
-    app.save_catalog(&catalog.without(&gone_set))?;
-    println!("removed {} file(s)", gone.len());
-    for (rel, why) in &failed {
+    let cleaned = app.clean(&catalog, &library, &plan)?;
+    app.save_catalog(&cleaned.catalog)?;
+    println!("removed {} file(s)", cleaned.gone.len());
+    for (rel, why) in &cleaned.failed {
         println!("failed:  {rel} — {why}");
     }
-    Ok(if failed.is_empty() { 0 } else { 1 })
+    Ok(if cleaned.failed.is_empty() { 0 } else { 1 })
 }
 
 fn cmd_library_show(app: &App) -> Result<i32> {

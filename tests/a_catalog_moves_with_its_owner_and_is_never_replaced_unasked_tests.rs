@@ -91,6 +91,46 @@ fn import_does_not_replace_a_catalog_and_its_marks_unasked() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_command_that_writes_the_store_is_refused_while_another_holds_it() {
+    let env = Env::new("move_one_at_a_time");
+    env.put("notes.txt", "x");
+    env.scan();
+    let before = env.catalog_text();
+    let home = env.home.to_str().unwrap();
+    let in_the_store = env.catalog_file();
+    let in_the_store = in_the_store.to_str().unwrap();
+    let elsewhere = env.root.join("archive.toml");
+    let elsewhere = elsewhere.to_str().unwrap();
+
+    let held = chive::store::Store::at(env.store.clone()).lock().unwrap();
+
+    env.ok(&["status"]);
+    env.ok(&["export", "--to", elsewhere]);
+
+    for writes in [
+        &["scan", home][..],
+        &["mark", "notes.txt", "not-needed"],
+        &["unmark", "notes.txt"],
+        &["clean", "--force"],
+        &["import", "--from", elsewhere, "--replace", "--yes"],
+        &["export"],
+        &["export", "--to", in_the_store],
+    ] {
+        let out = env.exits(3, writes);
+        assert!(
+            out.contains("another chive is at work"),
+            "`chive {}`:\n{out}",
+            writes.join(" ")
+        );
+    }
+    assert_eq!(env.catalog_text(), before);
+
+    drop(held);
+    env.ok(&["export"]);
+}
+
+#[test]
 fn a_catalog_from_an_earlier_chive_is_named_for_what_it_is() {
     let env = Env::new("move_old_model");
     env.put("a.txt", "x");

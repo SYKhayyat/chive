@@ -159,11 +159,16 @@ fn clean_asks_first_and_removes_only_what_is_not_needed() {
     assert!(out.contains("removed 2 file(s)"), "{out}");
     assert!(!env.has("junk.bin") && !env.has("more/junk.iso"));
     assert!(env.has("keep.md"));
-    assert_eq!(env.paths_in("not-needed"), Vec::<String>::new());
     assert!(
         env.catalog_text().contains("mark = \"not-needed\""),
         "the marks stay: they are what the owner said, not what is on disk"
     );
+    assert_eq!(
+        env.paths_in("not-needed"),
+        ["junk.bin", "more/junk.iso"],
+        "and a path the owner marked stays recorded while the mark stands"
+    );
+    assert!(!env.entry("junk.bin").present() && !env.entry("more/junk.iso").present());
 
     let out = env.ok(&["clean", "--force"]);
     assert!(out.contains("nothing to remove"), "{out}");
@@ -191,11 +196,11 @@ fn a_file_clean_cannot_remove_is_a_nonzero_exit() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("removed 1 file(s)"), "{out}");
     assert!(out.contains("failed:  locked/junk.bin"), "{out}");
-    assert_eq!(
-        env.paths_in("not-needed"),
-        ["locked/junk.bin"],
-        "what is still on disk is still in the catalog"
+    assert!(
+        env.entry("locked/junk.bin").present(),
+        "what is still on disk is still in the catalog as a file that is here"
     );
+    assert!(!env.entry("free.bin").present());
 }
 
 #[test]

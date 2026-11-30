@@ -85,6 +85,66 @@ fn a_rule_cannot_call_a_file_backed_up() {
 }
 
 #[test]
+fn clean_names_and_counts_only_files_that_are_here() {
+    let env = Env::new("keep_clean_absent");
+    env.put("Downloads/installer.dmg", "x");
+    env.scan();
+    env.ok(&[
+        "mark",
+        "Downloads/installer.dmg",
+        "not-needed",
+        "--removable",
+    ]);
+    let said = env.ok(&["mark", "Downloads/later.iso", "not-needed", "--removable"]);
+    assert!(said.contains("not on this machine"), "{said}");
+
+    let preview = env.ok(&["clean", "--dry-run"]);
+    assert!(
+        preview.contains("Would remove 1 file(s):\n  Downloads/installer.dmg"),
+        "{preview}"
+    );
+    assert!(!preview.contains("later.iso"), "{preview}");
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("removed 1 file(s)"), "{out}");
+
+    // Both marks still stand, and neither file is here to remove.
+    env.scan();
+    let preview = env.ok(&["clean", "--dry-run"]);
+    assert!(preview.contains("Would remove 0 file(s):"), "{preview}");
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("nothing to remove"), "{out}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_rescan_after_clean_changes_nothing() {
+    let env = Env::new("keep_clean_rescan");
+    env.config(
+        "[[rules]]\nname = \"installers\"\n\
+         script = 'if path.ends_with(\".apk\") { \"removable\" } else { () }'\n",
+    );
+    env.put("keep.md", "x");
+    env.put("junk.bin", "x");
+    env.put("Downloads/one.iso", "x");
+    env.put("old.apk", "x");
+    env.symlink_to_nothing("dead");
+    env.scan();
+    env.ok(&["mark", "junk.bin", "not-needed", "--removable"]);
+    env.ok(&["mark", "Downloads", "not-needed", "--removable"]);
+
+    let out = env.ok(&["clean", "--force"]);
+    assert!(out.contains("removed 4 file(s)"), "{out}");
+    let after_clean = env.catalog()["files"].clone();
+
+    env.scan();
+    assert_eq!(env.catalog()["files"], after_clean);
+
+    // Only the path the owner named is still spoken for.
+    assert_eq!(env.paths_in("not-needed"), ["junk.bin"]);
+    assert!(!env.entry("junk.bin").present());
+}
+
+#[test]
 #[cfg(unix)]
 fn a_dead_link_keeps_where_it_pointed_and_clean_shows_it() {
     let env = Env::new("keep_dead_link");

@@ -228,6 +228,11 @@ impl<'a> Governing<'a> {
     pub fn paths(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.newest.keys().copied()
     }
+
+    /// Whether `path` carries a mark of its own.
+    pub fn names(&self, path: &str) -> bool {
+        self.newest.contains_key(path)
+    }
 }
 
 /// Two marks with one sequence number would make "newest wins" a coin flip.

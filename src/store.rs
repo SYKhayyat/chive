@@ -58,6 +58,14 @@ impl Store {
         std::fs::create_dir_all(&self.dir)
     }
 
+    /// Whether `path` is a file of this store, however it is spelled.
+    pub fn holds(&self, path: &Path) -> bool {
+        let resolved = |p: &Path| {
+            crate::catalog::real_path(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
+        };
+        resolved(path).starts_with(resolved(&self.dir))
+    }
+
     /// Take the store for one command that changes it. A command reads the
     /// catalog, changes it, and writes it back whole; two of them at once
     /// each write back what they read, and the second erases what the first
@@ -149,6 +157,22 @@ mod store_tests {
         assert!(second.contains("another chive is at work"), "{second}");
         drop(held);
         s.lock().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_of_the_store_is_recognised_through_a_link_and_before_it_exists() {
+        let base = tempfile::tempdir().unwrap();
+        let s = Store::at(base.path().join("chive"));
+        assert!(s.holds(&s.default_catalog_file()));
+        assert!(!s.holds(&base.path().join("archive.toml")));
+        assert!(!s.holds(&base.path().join("chive-archive.toml")));
+
+        s.ensure().unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&s.dir, &link).unwrap();
+        assert!(s.holds(&link.join("catalog.toml")));
+        assert!(s.holds(&s.dir.join("..").join("chive").join("catalog.toml")));
     }
 
     #[test]
