@@ -185,7 +185,19 @@ pub fn write(catalog: &Catalog, path: &Path) -> Result<()> {
 
 /// Parse catalog text. `path` is only for error messages.
 pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
-    let doc: TomlCatalog = toml::from_str(text).map_err(|e| match earlier_model(text) {
+    in_stretches_of(text, STRETCH_BYTES, path)
+}
+
+fn in_stretches_of(text: &str, at_least: usize, path: &Path) -> Result<Catalog> {
+    let doc = match a_stretch_at_a_time(text, at_least) {
+        Some(doc) => doc,
+        None => whole(text, path)?,
+    };
+    into_catalog(doc, path)
+}
+
+fn whole(text: &str, path: &Path) -> Result<TomlCatalog> {
+    toml::from_str(text).map_err(|e| match earlier_model(text) {
         Some(names) => Error::Catalog(format!(
             "{} was written by an earlier chive: it uses {names}, which this one does not \
                  read. It is left as it is. docs/spec/decisions.md (D30) lists what each name \
@@ -193,7 +205,10 @@ pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
             path.display()
         )),
         None => Error::parse(path.to_path_buf(), e.to_string()),
-    })?;
+    })
+}
+
+fn into_catalog(doc: TomlCatalog, path: &Path) -> Result<Catalog> {
     let files = doc
         .files
         .into_iter()
@@ -208,6 +223,85 @@ pub fn from_str(text: &str, path: &Path) -> Result<Catalog> {
         MarkLog::new(doc.marks, doc.meta.next_seq),
     )
     .map(|c| c.with_skipped(doc.skipped).with_packages(doc.packages))
+}
+
+/// What one stretch of the file holds. An absent key is told from an empty
+/// list, because a list written as `files = []` cannot be added to by a
+/// `[[files]]` further down, and only the whole file can refuse that.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TomlStretch {
+    meta: Option<TomlMeta>,
+    skipped: Option<Vec<Skipped>>,
+    packages: Option<Vec<Package>>,
+    files: Option<Vec<TomlFile>>,
+    marks: Option<Vec<Mark>>,
+}
+
+/// The most text the TOML library is given at once. It builds a document many
+/// times the size of its text before any of it is read out, so this is what
+/// keeps that document from growing with the catalog.
+const STRETCH_BYTES: usize = 16 * 1024;
+
+/// `text` cut before lines that open a `[[table]]`: at the first such line,
+/// and from there at the first one `at_least` bytes on.
+fn stretches(text: &str, at_least: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    let mut reach = 0;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let cut = rest
+            .as_bytes()
+            .get(reach..)
+            .and_then(|tail| tail.windows(3).position(|w| w == b"\n[["))
+            .map_or(rest.len(), |at| reach + at + 1);
+        let (stretch, after) = rest.split_at(cut);
+        rest = after;
+        reach = at_least;
+        Some(stretch)
+    })
+}
+
+/// The file read one stretch after another, or `None` where it is not laid
+/// out so that this is the same as reading it whole. `None` says nothing is
+/// wrong with the file: the caller reads it whole to find out.
+///
+/// A stretch that parses ends where a statement ends, so the `[[` the next one
+/// starts with opens a table and is not text inside a string. What is left to
+/// rule out is a stretch that leans on another: the lines before the first
+/// table may hold `meta` and nothing else, and no later stretch may hold
+/// `meta`. A `[table.inside]` cut off from the `[[table]]` it belongs to is a
+/// stretch that does not parse.
+fn a_stretch_at_a_time(text: &str, at_least: usize) -> Option<TomlCatalog> {
+    let mut stretches = stretches(text, at_least);
+    let head: TomlStretch = toml::from_str(stretches.next()?).ok()?;
+    if head.skipped.is_some()
+        || head.packages.is_some()
+        || head.files.is_some()
+        || head.marks.is_some()
+    {
+        return None;
+    }
+    let mut doc = TomlCatalog {
+        meta: head.meta?,
+        skipped: Vec::new(),
+        packages: Vec::new(),
+        files: Vec::new(),
+        marks: Vec::new(),
+    };
+    for stretch in stretches {
+        let part: TomlStretch = toml::from_str(stretch).ok()?;
+        if part.meta.is_some() {
+            return None;
+        }
+        doc.skipped.extend(part.skipped.into_iter().flatten());
+        doc.packages.extend(part.packages.into_iter().flatten());
+        doc.files.extend(part.files.into_iter().flatten());
+        doc.marks.extend(part.marks.into_iter().flatten());
+    }
+    Some(doc)
 }
 
 /// The names only a catalog from before the three backup states uses, if
@@ -458,6 +552,110 @@ args = { command = "echo built > '{dest}'" }
         text.push_str("\n[[marks]]\nseq = 0\npath = \"a\"\nmark = \"not-needed\"\n");
         let back = from_str(&text, Path::new("t.toml")).unwrap();
         assert_eq!(back.marks().len(), 1);
+    }
+
+    const META: &str = "[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\nnext_seq = 9\n";
+    const A_FILE: &str = "[[files]]\npath = \"a\"\nstate = \"needs-backup\"\ndecided_by = \"chive\"\n\
+                          [files.declined]\nrelink = \"not a symbolic link\"\n";
+    const B_FILE: &str = "[[files]]\npath = \"b/\u{5d0}\"\nstate = \"backed-up\"\ndecided_by = \"owner\"\n\
+                          recipe = \"relink\"\n[files.args]\ntarget = \"/x\"\n";
+    const A_MARK: &str =
+        "[[marks]]\nseq = 1\npath = \"a\"\nmark = \"backed-up\"\nrecipe = \"relink\"\n";
+
+    #[test]
+    fn what_chive_writes_is_read_a_stretch_at_a_time() {
+        let text = to_catalog_string(&sample_catalog());
+        for at_least in [1, STRETCH_BYTES] {
+            let doc = a_stretch_at_a_time(&text, at_least).expect("no need to read it whole");
+            assert_eq!(
+                into_catalog(doc, Path::new("t.toml")).unwrap(),
+                sample_catalog()
+            );
+        }
+        assert_eq!(
+            stretches(&text, 1).count(),
+            1 + text.matches("\n[[").count(),
+            "one stretch before the first table and one for each table"
+        );
+    }
+
+    #[test]
+    fn a_file_laid_out_any_other_way_reads_as_it_does_whole() {
+        let usual = [META, A_FILE, B_FILE, A_MARK].concat();
+        let cases: Vec<(&str, String)> = vec![
+            ("the usual order", usual.clone()),
+            ("only meta", META.to_string()),
+            ("nothing", String::new()),
+            ("windows line ends", usual.replace('\n', "\r\n")),
+            ("tables indented", usual.replace("[[", "  [[")),
+            ("meta last", [A_FILE, A_MARK, B_FILE, META].concat()),
+            ("meta in the middle", [A_FILE, META, B_FILE].concat()),
+            ("meta twice", [META, A_FILE, META].concat()),
+            ("no meta", [A_FILE, B_FILE].concat()),
+            (
+                "a table header inside a string",
+                format!(
+                    "{META}[[skipped]]\npath = \"s\"\nwhy = \"\"\"\nfirst\n{A_FILE}\"\"\"\n{B_FILE}"
+                ),
+            ),
+            (
+                "a string that ends on a table's line",
+                format!("{META}[[skipped]]\npath = \"s\"\nwhy = '''\n[[files]]'''\n{B_FILE}"),
+            ),
+            (
+                "an empty list, then a table of the same name",
+                format!("files = []\n{META}{A_FILE}"),
+            ),
+            (
+                "a written-out list, then a table of another name",
+                format!(
+                    "files = [{{ path = \"z\", state = \"needs-backup\", decided_by = \"owner\" }}]\n\
+                     {META}{A_MARK}"
+                ),
+            ),
+            (
+                "arguments given after another table",
+                format!("{META}{A_MARK}{A_FILE}[marks.args]\ntarget = \"/y\"\n"),
+            ),
+            (
+                "the same arguments given twice, a table apart",
+                format!("{META}{B_FILE}{A_MARK}[files.args]\ntarget = \"/y\"\n"),
+            ),
+            (
+                "a table that is also a list",
+                format!("{META}{A_FILE}[files]\npath = \"c\"\n"),
+            ),
+            (
+                "a key nobody reads",
+                format!("{META}{A_FILE}{B_FILE}colour = \"red\"\n"),
+            ),
+            (
+                "a table nobody reads",
+                format!("{META}{A_FILE}[[notes]]\ntext = \"x\"\n{B_FILE}"),
+            ),
+            (
+                "a line that is not TOML",
+                format!("{META}{A_FILE}]]\n{B_FILE}"),
+            ),
+            ("two entries for one path", [META, A_FILE, A_FILE].concat()),
+        ];
+        let path = Path::new("t.toml");
+        let mut read_and_refused = [0, 0];
+        for (what, text) in &cases {
+            let whole = whole(text, path)
+                .and_then(|doc| into_catalog(doc, path))
+                .map_err(|e| e.to_string());
+            read_and_refused[usize::from(whole.is_err())] += 1;
+            for at_least in [1, 60, STRETCH_BYTES] {
+                let read = in_stretches_of(text, at_least, path).map_err(|e| e.to_string());
+                assert_eq!(read, whole, "{what}, in stretches of {at_least}:\n{text}");
+            }
+        }
+        assert!(
+            read_and_refused.iter().all(|n| *n >= 8),
+            "the cases are meant to be files chive reads and files it refuses, both: \
+             {read_and_refused:?}"
+        );
     }
 
     #[test]
