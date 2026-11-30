@@ -42,6 +42,7 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Status**: ruled
 - **Why**: `.tar.gz` and `.jpeg` are common. The last-extension rule gets them wrong. The list is short and stable.
 - **Ruling**: Special-case `.tar.gz`, `.tar.xz`, `.tar.bz2` as archive. `.jpeg` as alias for `.jpg`.
+- **Corrected 11-30 (the documents, not the code)**: the code has read `.tar.zst` as an archive, `zst` as an archive extension, and six camera raw formats (`nef`, `arw`, `cr2`, `dng`, `orf`, `raw`) as images since the first scan was written, each pinned by a test, and none of the seven was in this ruling or in the table in `target-state.md`. The table was the side that was wrong: the same document's own catalog example and `status` output show `Pictures/photo.nef` as `image`, which the table as written made impossible. The table and the compound list now name all of them, and a test in `src/model/category.rs` reads the table out of `target-state.md` and holds it against the code in both directions. Decided under the owner's instruction to fix whichever side is wrong; reversing it is deleting the extensions from the code and the table together. D7 is untouched: these are still extension lists.
 
 ### D9 — Storage authority
 

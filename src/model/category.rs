@@ -45,12 +45,55 @@ impl fmt::Display for Category {
     }
 }
 
+/// Every extension that says what a file is. `docs/spec/target-state.md`
+/// carries the same table, and a test holds the two together.
+const EXTENSIONS: &[(Category, &[&str])] = &[
+    (
+        Category::Document,
+        &[
+            "pdf", "doc", "docx", "txt", "md", "rtf", "odt", "xls", "xlsx", "ppt", "pptx", "tex",
+        ],
+    ),
+    (
+        Category::Image,
+        &[
+            "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tiff", "tif", "nef", "arw", "cr2",
+            "dng", "orf", "raw",
+        ],
+    ),
+    (
+        Category::Code,
+        &[
+            "rs", "py", "ts", "js", "go", "cpp", "c", "h", "java", "rb", "lua", "sh", "zsh",
+            "bash", "el", "nix",
+        ],
+    ),
+    (
+        Category::Config,
+        &["toml", "yaml", "yml", "json", "xml", "conf", "ini", "env"],
+    ),
+    (
+        Category::Program,
+        &["deb", "rpm", "exe", "appimage", "snap", "dmg"],
+    ),
+    (
+        Category::Audio,
+        &["mp3", "wav", "flac", "aac", "ogg", "m4a"],
+    ),
+    (Category::Video, &["mp4", "mkv", "avi", "webm", "mov"]),
+    (
+        Category::Archive,
+        &["zip", "tar", "gz", "bz2", "xz", "zst", "rar", "7z"],
+    ),
+    (Category::Data, &["csv", "sql", "db", "bin", "parquet"]),
+];
+
+/// The compressions a `.tar` is wrapped in: `.tar.<one of these>` is an
+/// archive as a whole, whatever the last extension alone would say (D8).
+const TAR_COMPRESSIONS: &[&str] = &["gz", "xz", "bz2", "zst"];
+
 /// Classify a path by its (case-insensitive) extension. Returns `None` for
 /// dot-files, extensionless files, and unknown extensions.
-///
-/// The last syllable is the extension, except that a `.tar` penultimate marks a
-/// compound archive (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`), which the
-/// last-extension rule would get wrong (decision D8). `.jpeg` aliases `.jpg`.
 pub fn classify(path: &str) -> Option<Category> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     if name.is_empty() || name.starts_with('.') {
@@ -61,7 +104,9 @@ pub fn classify(path: &str) -> Option<Category> {
     let syllables: Vec<&str> = lower.split('.').filter(|p| !p.is_empty()).collect();
 
     match syllables.last().copied()? {
-        "gz" | "xz" | "bz2" | "zst" if penultimate_is_tar(&syllables) => Some(Category::Archive),
+        ext if TAR_COMPRESSIONS.contains(&ext) && penultimate_is_tar(&syllables) => {
+            Some(Category::Archive)
+        }
         ext => classify_single(ext),
     }
 }
@@ -71,31 +116,10 @@ fn penultimate_is_tar(syllables: &[&str]) -> bool {
 }
 
 fn classify_single(ext: &str) -> Option<Category> {
-    match ext {
-        "jpeg" => Some(Category::Image), // alias for jpg (D8)
-        // document
-        "pdf" | "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "xls" | "xlsx" | "ppt" | "pptx"
-        | "tex" => Some(Category::Document),
-        // image
-        "png" | "jpg" | "gif" | "svg" | "webp" | "bmp" | "tiff" | "tif" | "nef" | "arw" | "cr2"
-        | "dng" | "orf" | "raw" => Some(Category::Image),
-        // code
-        "rs" | "py" | "ts" | "js" | "go" | "cpp" | "c" | "h" | "java" | "rb" | "lua" | "sh"
-        | "zsh" | "bash" | "el" | "nix" => Some(Category::Code),
-        // config
-        "toml" | "yaml" | "yml" | "json" | "xml" | "conf" | "ini" | "env" => Some(Category::Config),
-        // program
-        "deb" | "rpm" | "exe" | "appimage" | "snap" | "dmg" => Some(Category::Program),
-        // audio
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" => Some(Category::Audio),
-        // video
-        "mp4" | "mkv" | "avi" | "webm" | "mov" => Some(Category::Video),
-        // archive
-        "zip" | "tar" | "gz" | "xz" | "bz2" | "zst" | "rar" | "7z" => Some(Category::Archive),
-        // data
-        "csv" | "sql" | "db" | "bin" | "parquet" => Some(Category::Data),
-        _ => None,
-    }
+    EXTENSIONS
+        .iter()
+        .find(|(_, extensions)| extensions.contains(&ext))
+        .map(|(category, _)| *category)
 }
 
 #[cfg(test)]
@@ -177,5 +201,76 @@ mod category_tests {
             assert_eq!(c.as_str(), c.to_string());
         }
         assert_eq!(Category::Archive.as_str(), "archive");
+    }
+
+    /// The rows of the Categories table in the spec: category name, then its
+    /// extensions as written there.
+    fn spec_table() -> Vec<(String, Vec<String>)> {
+        let spec = include_str!("../../docs/spec/target-state.md");
+        let section = spec
+            .split("\n## Categories\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .expect("target-state.md has a Categories section");
+        section
+            .lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix("| `")?.split('|');
+                let name = cells.next()?.trim().trim_end_matches('`').to_string();
+                let extensions = cells
+                    .next()?
+                    .split(',')
+                    .map(|e| e.trim().to_string())
+                    .collect();
+                Some((name, extensions))
+            })
+            .collect()
+    }
+
+    fn sorted(list: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
+        let mut out: Vec<String> = list.into_iter().map(Into::into).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_spec_table_and_the_code_list_the_same_extensions() {
+        let spec = spec_table();
+        let names: Vec<&str> = spec.iter().map(|(name, _)| name.as_str()).collect();
+        let ours: Vec<&str> = EXTENSIONS.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(names, ours, "the categories, in the table's order");
+        for ((name, in_spec), (_, in_code)) in spec.iter().zip(EXTENSIONS) {
+            assert_eq!(
+                sorted(in_spec.iter().map(String::as_str)),
+                sorted(in_code.iter().copied()),
+                "`{name}` in docs/spec/target-state.md against src/model/category.rs"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spec_names_every_compound_tar_extension_the_code_special_cases() {
+        let spec = include_str!("../../docs/spec/target-state.md");
+        let line = spec
+            .lines()
+            .find(|l| l.starts_with("Compound extensions:"))
+            .expect("target-state.md says how compound extensions are read");
+        let in_spec = line
+            .split('`')
+            .filter_map(|word| word.strip_prefix(".tar."))
+            .collect::<Vec<_>>();
+        assert_eq!(sorted(in_spec), sorted(TAR_COMPRESSIONS.iter().copied()));
+    }
+
+    #[test]
+    fn no_extension_is_listed_under_two_categories() {
+        let mut all: Vec<&str> = EXTENSIONS
+            .iter()
+            .flat_map(|(_, e)| e.iter().copied())
+            .collect();
+        let listed = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), listed);
     }
 }

@@ -835,6 +835,16 @@ deterministic. MIME-type detection is a future improvement (D7). Compound
 extensions (`.tar.gz`) are special-cased because the last-extension rule gets
 them wrong.
 
+Camera raw formats (`nef`, `arw`, `cr2`, `dng`, `orf`, `raw`) are images. A raw
+photograph is the file this project keeps reaching for when it needs an example
+of something nothing can rebuild, and a hole listed with no category reads as a
+file chive did not recognise. `zst` sits beside `gz` and `xz` because it is the
+same thing, newer.
+
+The table in `target-state.md` and the list in the code are one list written
+twice, and they had drifted by seven extensions with nothing to notice. A test
+now reads the table and compares it with the code in both directions.
+
 ## One store, not two
 
 The TOML file is the versionable artifact meant to be committed off-box, and it

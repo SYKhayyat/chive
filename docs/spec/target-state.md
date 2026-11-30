@@ -778,16 +778,16 @@ Each file is classified into one category by extension. Categories are flavor �
 | Category | Extensions |
 |----------|-----------|
 | `document` | pdf, doc, docx, txt, md, rtf, odt, xls, xlsx, ppt, pptx, tex |
-| `image` | png, jpg, jpeg, gif, svg, webp, bmp, tiff, tif |
+| `image` | png, jpg, jpeg, gif, svg, webp, bmp, tiff, tif, nef, arw, cr2, dng, orf, raw |
 | `code` | rs, py, ts, js, go, cpp, c, h, java, rb, lua, sh, zsh, bash, el, nix |
 | `config` | toml, yaml, yml, json, xml, conf, ini, env |
 | `program` | deb, rpm, exe, appimage, snap, dmg |
 | `audio` | mp3, wav, flac, aac, ogg, m4a |
 | `video` | mp4, mkv, avi, webm, mov |
-| `archive` | zip, tar, gz, bz2, xz, rar, 7z |
+| `archive` | zip, tar, gz, bz2, xz, zst, rar, 7z |
 | `data` | csv, sql, db, bin, parquet |
 
-Compound extensions: match on the last extension but special-case known compounds: `.tar.gz` → archive, `.tar.xz` → archive, `.tar.bz2` → archive, `.jpeg` → image (alias for jpg).
+Compound extensions: match on the last extension but special-case known compounds: `.tar.gz` → archive, `.tar.xz` → archive, `.tar.bz2` → archive, `.tar.zst` → archive, `.jpeg` → image (alias for jpg).
 
 Where the extension says nothing, a `backed-up` file takes its recipe's
 `category` if the recipe row has one (`install-package`: `program`).
