@@ -42,6 +42,7 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Status**: ruled
 - **Why**: `.tar.gz` and `.jpeg` are common. The last-extension rule gets them wrong. The list is short and stable.
 - **Ruling**: Special-case `.tar.gz`, `.tar.xz`, `.tar.bz2` as archive. `.jpeg` as alias for `.jpg`.
+- **Corrected 11-30 (the documents, not the code)**: the code has read `.tar.zst` as an archive, `zst` as an archive extension, and six camera raw formats (`nef`, `arw`, `cr2`, `dng`, `orf`, `raw`) as images since the first scan was written, each pinned by a test, and none of the seven was in this ruling or in the table in `target-state.md`. The table was the side that was wrong: the same document's own catalog example and `status` output show `Pictures/photo.nef` as `image`, which the table as written made impossible. The table and the compound list now name all of them, and a test in `src/model/category.rs` reads the table out of `target-state.md` and holds it against the code in both directions. Decided under the owner's instruction to fix whichever side is wrong; reversing it is deleting the extensions from the code and the table together. D7 is untouched: these are still extension lists.
 
 ### D9 — Storage authority
 
@@ -209,9 +210,11 @@ Every open question lives here with a status. Do not answer an open question in 
 
   | `catalog.root_scope` | Meaning |
   |----------------------|---------|
-  | `home-only` (default) | An imported root must live inside the current user's home. Otherwise refuse. |
-  | `warn` | Accept any absolute root, naming it loudly on import. For a deliberate `chive scan /etc`. |
+  | `home-only` | An imported root must live inside the current user's home. Otherwise refuse. |
+  | `warn` (default) | Accept any absolute root, naming it loudly on import. A catalog from another machine, or a deliberate `chive scan /etc`. |
   | `any` | Accept anything. |
+
+- **Corrected 11-30 (this table, not the code)**: the table marked `home-only` as the default. The default has been `warn` since the commit that built the ruling (bcc7552, 10-06), whose message says so and why: a catalog written on another machine names *that* machine's root, which by construction is not your home, so `home-only` refuses the migration chive exists for — it broke the cross-machine tests, which is how it was found. `target-state.md`, the README, the config template and the tests all say `warn`; only this table kept the first draft. A test in `src/config.rs` now reads the `(default)` marks out of this file and holds them against the code. Decided under the owner's instruction to fix whichever side is wrong; reversing it is changing the code's default and this table together.
 
 - **Extended 11-28**: `restore --from <archive>` reads an archive without importing it, so the same judgement is asked there: when the root it would write into is the archive's own (no `--root` given) the policy above applies — named under `warn`, refused under `home-only`.
 
