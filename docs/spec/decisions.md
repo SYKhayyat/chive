@@ -51,6 +51,15 @@ Every open question lives here with a status. Do not answer an open question in 
 - **Why**: Dual stores (SQLite + TOML) create ambiguity about which is the source of truth. Shall's lesson: the file is the truth.
 - **Ruling**: The TOML catalog file is the source of truth, and it is the *only* store. The TOML is what gets committed off-box.
 - **Amended 10-06**: the derived index is deleted. It was written on every save and read by nothing — `db::load` and the schema-version gate had zero non-test callers, and the "fast queries (status, restorable-set)" the ruling names do not exist. Deleting it *satisfies* D9 rather than contradicting it: an index can only pay off by avoiding the parse, and the parse is what D9 forbids skipping. What went with it was not optional — five `FromStr` impls on the domain model existed only for its reader. See `why.md`, "One store, not two".
+- **Measured 11-30** (a measurement, not a ruling; nothing was changed): what the ruling costs on a catalog of 250,000 files built by `tests/harness/real_home.rs`, which is 80.7 MB (a release build, an M6 with 16 GB). `stats`, which only reads, takes 0.8 s and 1.7 GB of memory; one `mark` of one file, which reads and writes, takes 1.8 s and 3.35 GB. The disk is 30 ms of that. The rest is the TOML library building a document of its own out of the text and again out of the catalog: parsing takes 0.7 s and rendering 0.8 s, and against the size of the file, reading it holds 16 times its size in memory at the peak and writing it holds 19.5 times its size. Those two multiples are what `tests/reading_and_writing_the_catalog_costs_what_the_register_says_tests.rs` holds the code to, within a tenth either way, so that neither the cost nor this entry moves without the other. It counts what the process is holding at one moment. The gigabytes above are what the system charged, and for `mark` that is near the sum of the two peaks, though the read is over before the write begins. Seconds are not held: they moved threefold with what else the machine was doing. This catalog is lighter than a real one, at 322 bytes a file against the 437 of the home measured in `why.md`, "One store, not two", where the decline reasons are the bulk of the file and here they are 29% of it. The two agree on the rate, about 10 ms a megabyte to read and 22 to 27 to read and write; at that rate the 104 MB of that home would take some 2.2 GB to read, which nobody measured. To measure again: `cargo run --release --example a_catalog_the_size_of_a_real_home -- <dir>`.
+- **Measured 11-30, one read beside a scan**: the same home laid out on disk by the same example with `--on-disk` (250,000 files, the checkouts as 40 git repositories with a pushed branch), scanned, and then read. The scan records 250,300 entries, the 300 being marked paths with no file, in a catalog of 86.7 MB.
+
+  | On those 250,000 files | Time | Memory |
+  |------------------------|------|--------|
+  | `scan`, over a home it has scanned before | 14.2 s | 3.6 GB |
+  | `status`, printing every entry | 1.1 s | 1.9 GB |
+
+  A read is a thirteenth of a scan in time and half of it in memory. Of the scan's 14.2 s about 1.6 s is the file, going by the parse and render times above; its memory is all the file, since one `mark` on this catalog takes 1.9 s and 3.7 GB or more and walks nothing. Each figure is the fastest of four runs or more, taken while the machine was busy with other work: `stats` on this catalog took 0.92 s, where the 0.8 s above, taken on a quiet machine, scales to 0.86; and two scans in seven showed 2.4 GB. No test holds these. The home in `why.md` has a scan at 12 s and `status` at 1.1 s.
 
 ### D10 — Clean confirmation
 
@@ -440,7 +449,7 @@ entry opens with what the audit found, on the real binary.
 ### Still open after 11-29
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
-- **Scale.** One TOML file is read and written whole by every command (D9). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
+- **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
 - D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #41's grouped rendering, #42, #44, #61. #39's folder recipes were on this list until D43.
 
 ## Merging the spec-conformance attempt (11-29)

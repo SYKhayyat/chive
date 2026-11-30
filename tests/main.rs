@@ -24,6 +24,7 @@ mod installed_packages_are_part_of_the_archive_tests;
 mod not_needed_is_not_the_same_as_delete_it_tests;
 mod one_recipe_backs_up_a_whole_folder_tests;
 mod path_containment_tests;
+mod reading_and_writing_the_catalog_costs_what_the_register_says_tests;
 mod restore_plans_first_then_applies_tests;
 mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
@@ -46,6 +47,7 @@ const DECLARED: &[&str] = &[
     "not_needed_is_not_the_same_as_delete_it_tests",
     "one_recipe_backs_up_a_whole_folder_tests",
     "path_containment_tests",
+    "reading_and_writing_the_catalog_costs_what_the_register_says_tests",
     "restore_plans_first_then_applies_tests",
     "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
