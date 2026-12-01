@@ -963,6 +963,43 @@ again for the owner who had done everything right.
 What this does not give: chive does not say whether the store has ever left
 the machine, and the store is the one directory a scan does not catalog.
 
+## A name on the ignore list is a guess (D46)
+
+The list is what keeps build output out of a scan. A `node_modules` or a
+`target` holds thousands of files, and every one of them can be made again.
+It was written down as a rule, "never scanned", and for seven of the ten
+names nobody would say otherwise: only a program calls a directory `.git` or
+`__pycache__`. `build`, `dist` and `target` are words. A thesis is typeset in
+`build`, and a release is kept in `dist`.
+
+The audit of 10-06 called the list "a policy laundered as a default", and it
+was right about what the list is: chive deciding, from a name alone, that
+files do not count. Everywhere else chive may decide that by itself in one
+case only, a file that is provably dead. What keeps the list honest is that
+it decides nothing. A file behind a listed name is in no state, `clean`
+cannot reach it, and every scan says where each such directory is (D37).
+
+What was missing is the other half of a guess: the owner could not overrule
+it. `chive mark Documents/build backed-up --command …` was accepted and
+answered "2 now backed-up, decided by owner". The next scan took both files
+out of the archive, because the scan asked the list before it asked the mark
+and the verb never asked the list at all. "A folder speaks for what is in
+it", above, gives `node_modules` as a folder people mark. So a directory the
+owner names is looked inside, and a verb and a scan now ask one function
+whether a path is in sight, which is the only way they cannot disagree.
+
+Only what was named is opened. A mark on `Documents` is about the files a
+scan finds there. If it also opened every listed directory below it, marking
+a folder of projects would catalog exactly what the list exists to leave
+out, and the owner would have said nothing about `node_modules`.
+
+The three words stay on the list. On the one tree it could be measured on,
+the checkout this was written in, taking them off turned 87 cataloged files
+into 12,454: 12,367 more holes, 1.7 GB of them, each one declined because the
+repository ignores it. How often one of the three holds work that nothing
+else holds has not been measured on a real home (D46 says why, and how to).
+Until it is, a wrong guess costs a line in every scan and one `mark`.
+
 ## Non-goals
 
 Byte recovery and inode forensics are a different product (D0). The restore

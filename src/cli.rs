@@ -14,6 +14,7 @@ use crate::library::{self, Library, Os, call_mismatch, os_matches};
 use crate::mark::{Mark, MarkKind};
 use crate::model::{DecidedBy, Decision, FileEntry, RecipeCall, State};
 use crate::restore::{self, Fate, Outcome, Plan};
+use crate::scan;
 use crate::store::Store;
 
 /// chive — know, for every file on a machine, whether it is backed up, and
@@ -766,7 +767,7 @@ fn cmd_mark(
         "marked: {path} — {state}{}",
         if removable { ", removable" } else { "" }
     );
-    describe(&catalog, &library, path);
+    describe(&catalog, &library, &config, path);
     Ok(0)
 }
 
@@ -782,7 +783,7 @@ fn cmd_unmark(app: &App, path: &str) -> Result<i32> {
         Mark::plain(path, MarkKind::Unmarked),
     )?;
     println!("unmarked: {path}");
-    describe(&catalog, &library, path);
+    describe(&catalog, &library, &config, path);
     Ok(0)
 }
 
@@ -845,7 +846,7 @@ fn record(app: &App, mut catalog: Catalog, library: &Library, mark: Mark) -> Res
     Ok(catalog)
 }
 
-fn describe(catalog: &Catalog, library: &Library, path: &str) {
+fn describe(catalog: &Catalog, library: &Library, config: &Config, path: &str) {
     let below = format!("{path}/");
     let inside: Vec<_> = catalog
         .files()
@@ -854,6 +855,35 @@ fn describe(catalog: &Catalog, library: &Library, path: &str) {
         .collect();
     let is_dir =
         std::fs::symlink_metadata(Path::new(&catalog.root).join(path)).is_ok_and(|m| m.is_dir());
+    let governing = catalog.marks().governing();
+    let hidden_by = scan::hidden_by(
+        path,
+        match is_dir {
+            true => scan::Is::Directory,
+            false => scan::Is::NotADirectory,
+        },
+        |name| config.is_ignored(name),
+        |named| scan::named(named, &governing, library),
+    );
+    if let Some(dir) = hidden_by {
+        let name = dir.rsplit('/').next().unwrap_or(dir);
+        let nobody = "neither a mark nor a `[[backup]]` row names";
+        match dir == path {
+            true => println!(
+                "  a folder chive does not look inside: `{name}` is on the ignore list, and {nobody} it"
+            ),
+            false => println!(
+                "  not in the catalog: {dir} is not looked inside (`{name}` is on the ignore list), and {nobody} this path"
+            ),
+        }
+        if !inside.is_empty() {
+            println!(
+                "  {} file(s) in it are still in the catalog",
+                thousands(inside.len())
+            );
+        }
+        return;
+    }
     if catalog.by_path(path).is_none() && (is_dir || !inside.is_empty()) {
         let mut states: BTreeMap<String, usize> = BTreeMap::new();
         for e in &inside {

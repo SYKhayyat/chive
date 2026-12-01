@@ -17,6 +17,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
 | D43 | A recipe for a folder: may one recipe stand for a tree, and what `{dest}` means then (#39) | **ruled by delegation 11-30** | Yes, and `{dest}` is still one file's place. The owner's instruction was to write the answer; none was named. See "Decided 11-30" below; the owner's to reverse. |
 | D44 | Grouped rendering: rows that belong to one another, said as one group (#41) | **ruled by delegation 11-30** | `status` lists neighbouring files that one mark of the owner's decided as one group, and says once what stands under them. Rows that only read alike are not joined. The owner's instruction named the aim and that boundary and asked for the smallest honest version; the shape is the agent's. See "Decided 11-30" below; the owner's to reverse. |
+| D46 | The default ignore list, and what a path behind a name on it is (#15) | **ruled by delegation 12-01** | A name on the list is a guess about a directory and no verdict on its files. What the owner named, by scanning it, marking it or declaring it, is looked at whatever it is called, and nothing else behind the name is. The ten names stay; whether `build`, `dist` and `target` belong among them was not measured on a real home. The owner's instruction was to settle the next item of the open list; no answer was named. See "Decided 12-01, the next of the open list" below. |
 
 ## Ruled decisions
 
@@ -408,7 +409,7 @@ entry opens with what the audit found, on the real binary.
   - What a scan meets and cannot put in a state is recorded in the catalog (`[[skipped]]`: the path as seen, and why) and said by `scan`, `holes` and `stats`.
   - A backslash is a character in a name. On Unix it is kept as written; a catalog path is checked for `..`, `.` and empty segments under **both** readings of the separator, so the path stays contained on whichever machine joins it. This replaces "no backslash" in the containment rule.
   - The ignore list applies to what is found inside the scanned directory, never to that directory itself. A path that is not a directory is not scanned.
-  - A scan says how many directories it did not enter because of their name, and where. The list itself is unchanged (#15 is still open).
+  - A scan says how many directories it did not enter because of their name, and where. The list itself is unchanged (#15 was still open; D46 settles it).
 
 ### D38 — A rescan keeps what has gone missing (ruled by delegation 11-29)
 
@@ -463,7 +464,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D12; #15 (the default ignore list), #42, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, D3 and D7 until they were ruled on 12-01, and D4, with #44, until it was ruled later the same day. `docs/PLAN-2026-12-01.md` puts everything still unresolved, here and elsewhere in this file, in the order it has to be settled in.
+- D1, D2, D12; #42, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, D3 and D7 until they were ruled on 12-01, D4, with #44, until it was ruled later the same day, and #15 (the default ignore list) until D46 after that. `docs/PLAN-2026-12-01.md` puts everything still unresolved, here and elsewhere in this file, in the order it has to be settled in.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -784,3 +785,124 @@ and saying so.
 - **Reversing it**: `where_it_leads` in `src/catalog/mod.rs`, and the lines that ask it in `atomic_write` in `src/catalog/toml.rs` and `Store::holds` in `src/store.rs`; `tests/the_archive_is_the_store_and_the_owner_carries_it_tests.rs`, which states the ruling itself; "The archive" in `target-state.md`, with the sentences under Store layout, `chive scan`, `chive export` and the Non-goals that now point at it; "The archive is the store" in `why.md`; the two flows at the top of `README.md`; this entry. A second place needs a key in `Config`, and `no_setting_names_another_place_for_the_archive` names the four spellings it refuses today.
 - **Checked by building the reversal**: with the catalog renamed over a link, as it was, four tests of that file fail — the link's row of the table, the same file in `only_the_store_holds_what_the_owner_said_last`, and the two tests about links. With `archive.path` added to `config.toml` and written by every save, the 16 lines above, `no_setting_names_another_place_for_the_archive` fails. No test that existed before this ruling failed either way.
 - **Read, and not read**: in `target-state.md`, "What chive is", "Whose word a catalog is", "Restore" as far as the plan, "Catalog root", "Store layout", the CLI reference for `scan`, `clean`, `library`, `config`, `export` and `import`, the Non-goals and the two sections after them; in `why.md`, "Marks are conveniences", "The archive is the product", "Whose word a catalog is", "The catalog follows its owner", "One store, not two" and the Non-goals. The rest of both documents was not read for this ruling. The example blocks of output in `target-state.md` were not touched and are still held by nothing (#61).
+
+## Decided 12-01, the next of the open list, under the owner's instruction to settle it
+
+After D4 the open list ("Still open after 11-29") read: versions, Scale, D1,
+D2, D12, #15, #42 and #61. The owner's instruction, later on 12-01, was:
+*"Take the next unresolved item in the open list, settle it the way D4 was:
+ruling in the file in the project own voice, code agreeing, and the test that
+fails if the ruling were reversed."* No answer was named. D46 is therefore
+**ruled by delegation**, like D3, D4, D7 and D32–D44: made by the agent that
+did the work, on that instruction, and the owner's to reverse.
+
+**Why #15 is next.** `docs/PLAN-2026-12-01.md` puts what is unresolved in one
+order. #61 comes before #15 in it and is not taken here: the same instruction
+says an attempt at it is on the branch `ink-mac/2026-12-01-d45-spec-blocks`,
+as D45, and that one block there still disagrees with the binary. The number
+D45 is left for it. Of what remains on the open list the plan has #15 first,
+before Scale, versions, D2, D1, and D12 with #42.
+
+**What the plan said of it, and what changed.** The plan asked for a
+measurement on a real home before any ruling on the list, and refused to
+rule the list by delegation, because no fact on the binary picked an answer.
+Both still hold for one half of #15, which names belong on the list. The
+other half, what a name on the list is, did have a fact on the binary, and it
+is the first thing under "Found" below. So the ruling has two parts, and says
+which of them a fact decided.
+
+### D46 — A name on the ignore list is a guess, and what the owner named outranks it (ruled by delegation 12-01; settles #15)
+
+**The ruling.** A name on the ignore list is a guess about a directory:
+programs fill a directory of that name with what they can make again, so
+chive does not look inside it. The guess is no verdict on the files, which
+are in no state and are not in the archive. What the owner named is looked at
+whatever it is called: the directory they scan, a directory with a mark on it
+that stands, a directory a `[[backup]]` row names, and any one path named in
+either way. Nothing else behind a listed name is looked at. The default list
+is the ten names it was.
+
+| What the owner has said | `Documents/build` is | Of what is in it, the catalog holds |
+|---|---|---|
+| nothing | not looked inside | nothing |
+| `chive scan Documents/build` | looked inside | every file |
+| `chive mark Documents/build needs-backup` | looked inside | every file |
+| `chive mark Documents/build not-needed` | looked inside | every file |
+| `chive mark Documents/build backed-up --command …` | looked inside | every file |
+| `chive mark Documents/build guess-first` | looked inside | every file |
+| `chive mark Documents/build needs-backup`, then `chive unmark Documents/build` | not looked inside | nothing |
+| a `[[backup]]` row whose `path` is `Documents/build` | looked inside | every file |
+| `chive mark Documents/build/thesis.pdf needs-backup` | not looked inside | that file |
+| `chive mark Documents/build/thesis.pdf needs-backup`, then `chive unmark Documents/build/thesis.pdf` | not looked inside | nothing |
+| `chive mark Documents/build/figures needs-backup` | not looked inside | the files of that folder |
+| `chive mark Documents not-needed` | not looked inside | nothing |
+
+`a_listed_directory_is_looked_inside_exactly_when_the_register_says` reads
+this table out of this file and holds every row to the binary. For each row
+it lays out a home with `Documents/build/thesis.pdf` and
+`Documents/build/figures/one.svg`, says what the row says, looks in the
+catalog, scans again, and looks again: what the command wrote and what the
+scan after it wrote must be the same rows, and the scan must name
+`Documents/build` among the directories it did not look inside exactly where
+the table says so. A row the test has no machine for fails it, and so does a
+machine it has that the table lacks.
+
+That test follows this table, so it would follow a reversal written here and
+built. `only_what_the_owner_named_is_looked_at_behind_a_listed_name`, beside
+it, does not read this file: it holds the binary to the same twelve verdicts
+as they are written in the test. The list has the same pair.
+`the_spec_the_code_and_the_settings_file_list_the_same_names` reads the names
+out of `target-state.md` and holds `DEFAULT_IGNORE`, the file `chive config
+init` writes, and a scan to them.
+`ten_names_are_on_the_list_and_a_word_like_any_other_is_not` names the ten
+itself. Reversing either half of this ruling means changing a test by hand,
+and saying so.
+
+- **Found**, on the real binary:
+  - **A folder the owner backed up was taken out of the archive by the next scan.** `chive mark Documents/build backed-up --command "cp /nas/{path} {dest}"` answered `2 now backed-up, decided by owner`, and `status` listed both files with the recipe. After one `chive scan`, `status --backed-up` listed nothing, exit 0. The scan's only word about it was the line it prints for any listed directory, `build x1  Documents/build`. A restore on another machine would have rebuilt neither file. The scan asked the list before it asked the mark; the verb did not ask the list at all.
+  - **The same for every other word the owner can say about a folder.** `needs-backup`, `not-needed` and `guess-first` on a listed directory were each recorded by the command and undone by the next scan. A `[[backup]]` row naming one did nothing at any time: the scan never went in, so the declaration decided no file.
+  - **Marks on single files held, and marks on folders did not.** `chive mark dist/release.tar.gz needs-backup` survived every scan, because a scan asks about each marked path by name. `chive mark Documents/build/figures needs-backup`, one level down, was dropped.
+  - **A mark taken back left its file in the catalog for good.** After `mark` and `unmark` on a file behind a listed name the file stayed, a hole decided by chive, though no scan would ever have found it and its neighbours were not there.
+  - **The spec said none of this.** Scan step 1 read "inside an ignored directory — it is not cataloged at all", and `chive mark node_modules/pkg/index.js not-needed --removable` cataloged the file and let `clean` remove it. That is disagreement (a) of the plan, and the same question as #15 from the other side.
+  - **`why.md` already names `node_modules` among the folders people mark** ("A folder speaks for what is in it", D35), and `target-state.md` already says a rescan never changes what a verb just wrote.
+  - **The list was in three places, held by nothing.** The ten names are in `target-state.md`, in `DEFAULT_IGNORE` in `src/config.rs`, and in the settings file `chive config init` writes. They agreed.
+  - **What the three words keep out, on the one tree that could be measured.** The checkout this was written in, after the debug builds, the suite and clippy of this work, scanned with the ten names: 87 files, and a catalog of 27,989 bytes. Scanned with `build`, `dist` and `target` taken out of `ignore`: 12,454 files and 5,427,625 bytes. The 12,367 files between are 1.7 GB, all of them under `target`, and `checkout-repo` declined each for one reason: the repository ignores it. The count is of that moment; `target` grows with every build. No directory named `build` or `dist` is in that tree outside `target`. To take it again, in a scratch store: `chive --config-dir <dir> scan <checkout>`, then the same with `ignore = [".git", ".svn", "node_modules", "__pycache__", ".cache", ".next", ".nuxt"]` in that store's `config.toml`, then `chive --config-dir <dir> holes`.
+- **The question**: #15 was filed as "'everything meaningful' vs defaults that skip `build`/`dist`/`target` and clean `*.tmp`". The cleaning went with D19 and D33, and the silence went with D37. What was left is whether a default that leaves files out by the name of their directory is right, and what a path behind such a name is.
+- **Ruling**: the paragraph and the table above.
+  - **A listed name decides nothing.** The files behind it are in no state. They are not `not-needed`, `clean` cannot remove them, `restore` does not rebuild them, and they are not counted as holes. Every scan says how many directories it did not look inside and where each is (D37). That is what makes it a guess and not a rule: nothing follows from it but work not done.
+  - **What the owner said of one path outranks what a list says of a name.** This is D16, D20 and D22 applied to the one place they had not reached. It holds for a name the owner wrote into `ignore` themselves and for one given with `scan --ignore`: a mark is about one directory, the list is about every directory of that name, and the narrower word wins, as the deepest mark does (D35).
+  - **Naming is one of three acts.** Scanning the directory, which D37 already ruled. A mark on it that stands: `backed-up`, `needs-backup`, `not-needed` or `guess-first`, each of which speaks for what is below it. A `[[backup]]` row whose `path` it is, which is the owner's word by D29. A mark taken back names nothing, and the directory closes again.
+  - **Only what was named.** A mark on a folder above does not open a listed directory below it, and inside a directory the owner named the list applies again. Otherwise `chive mark ~/work needs-backup` would catalog every `node_modules` under it, and the owner would have said nothing about them.
+  - **One path named behind a listed name is recorded, and the rest of the directory is not.** A file, or a folder with what is in it. The scan still names the directory as not looked inside.
+  - **A verb and a scan ask one function.** `hidden_by` in `src/scan.rs` says which directory, if any, keeps a path out of sight. The walk, the paths a scan asks about by name, `mark`, `unmark` and `clean` all go through it, so the next scan writes what the command wrote.
+  - **The commands say so.** `unmark` on a listed directory answers that chive does not look inside it, and why. It used to answer `2 now needs-backup, decided by chive`, and the next scan dropped both. `unmark` on a file behind a listed name answers that the file is not in the catalog, and which directory hides it.
+  - **The default list is the ten names**, in the three places, and a test holds the three to each other.
+- **Why the three words stay**: taking them off was measured on the one tree available, above. One small Rust checkout went from 87 entries to 12,454, and every added entry was a hole whose own text says git will never hold it. The other side of the balance, how often a `build`, `dist` or `target` holds work that nothing else holds, could not be measured (below). With this ruling a wrong guess is said at every scan and costs the owner one `mark`; a list without the three costs every owner of a Rust or a JavaScript project thousands of holes at the first scan. That is a reason to keep them until someone measures, and no more than that.
+- **Why not skip the three only where a repository ignores the directory**: it was not built. It is the answer that would replace a name with evidence, and D33 already gives a rule the fact it needs (`git_ignored`). It makes the list two lists with two meanings, asks git about every such directory before the scan knows whether to enter it, and walks every `build` in an unpacked source tree that is in no repository. Whether that is a good trade is what the missing measurement decides.
+- **Why not let a mark on the folder above open what is below**: it was built, as a reversal. `chive mark Documents not-needed` then cataloged `Documents/build`, and `clean` after `chive mark Downloads not-needed --removable` removed a file in `Downloads/build` that no scan had ever shown the owner.
+- **What it costs**:
+  - **Work in a directory called `build`, `dist` or `target` that nobody has named is still not in the archive.** The scan names the directory. `holes` and `stats` do not, and a count of holes leaves those files out.
+  - **Marking a `node_modules` catalogs every file in it.** That is what the owner asked for, and the catalog pays for it (Scale).
+  - **A mark on a folder does not reach behind a listed name inside it.** `mark Downloads not-needed --removable` and `clean` leave `Downloads/build` on disk and out of the catalog. `mark` counts "the files in it" without saying that a directory in it was not looked inside.
+  - **A scan lists a directory as not looked inside while one file or folder in it is cataloged**, where the owner named only that.
+  - **`scan --ignore` is for one scan.** A verb run afterwards does not know the name, as before this ruling.
+  - **Each directory the owner named behind a listed name is one more walk.**
+- **Not measured**: the plan's proof for #15 is a count, on a real home, of the listed directories that hold a file no pushed repository holds. The owner's rule for this work was that nothing outside the repository be read, so no home was scanned. The number that would reverse "the three words stay" is that count for `build`, `dist` and `target`. To take it: scan the home into a scratch store with the seven-name `ignore` above, then in what `chive --config-dir <dir> holes` lists, count the holes under a `build/`, a `dist/` or a `target/` whose `checkout-repo` line does not say the repository ignores the file.
+- **Found and not ruled**:
+  - `holes` and `stats` say what is in `[[skipped]]` and do not say the directories not looked inside, which are not recorded in the catalog at all. D37 chose that. After this ruling it is the one place where files are left out of a count without a word in the command that counts.
+  - A file that was cataloged, and whose directory is then put on the list, leaves the catalog at the next scan with no line of its own, backed up or not. The scan names the directory.
+  - `chive config show` prints `ignore: 10 directories` and not the names.
+- **Not built**:
+  - Patterns, or a path on the list in place of a name.
+  - Opening a listed directory for one scan without a mark.
+  - A word from `mark` on a folder about the listed directories inside it.
+  - The three words by evidence, above.
+- **Reversing it**: `hidden_by`, `named` and `Walk` in `src/scan.rs`, with the lines of `Scanner::scan`, `entry_for` and `decide_unwalked` that ask them; `Governing::stands_on` in `src/mark.rs`; the first lines of `describe` in `src/cli.rs`; `DEFAULT_IGNORE` and the settings text in `src/config.rs`; `tests/a_name_on_the_ignore_list_gives_way_to_what_the_owner_named_tests.rs`, which states the ruling itself; "Ignore list" in `target-state.md`, with step 1 of "How a state is assigned during a scan" and the sentences under "What a scan must not lose", "The owner's marks" and `chive scan` that point at it; "A name on the ignore list is a guess" in `why.md`; this entry.
+- **Checked by building the reversal**: five were built, each alone, and the whole suite run.
+  - `build`, `dist` and `target` taken off `DEFAULT_IGNORE` and out of the settings text: both tests of the list fail, and four more of the new file whose machines need `build` to be a listed name. Three older tests fail with them, one in `src/config.rs` and two in `tests/`.
+  - The scan as it was, never entering a listed name: both tests of the table fail on the row `chive mark Documents/build needs-backup`, and three more of the new file, among them `a_folder_the_owner_backed_up_is_rebuilt_whatever_it_is_called`.
+  - A mark on the folder above counted as naming: both tests of the table, `the_list_applies_again_inside_a_directory_the_owner_named` and `a_listed_name_is_no_verdict_and_clean_leaves_what_is_behind_it`.
+  - A mark taken back still counted as naming: both tests of the table and `taking_a_mark_back_says_that_the_directory_is_not_looked_inside`.
+  - The verbs as they were, deciding a path whether or not a scan looks at it: the same three.
+  - In the last four, no test that existed before this ruling failed: nothing had held any of it.
+- **Read, and not read**: in `target-state.md`, "How a state is assigned during a scan", "What a scan must not lose", "The owner's marks", "Ignore list", and the CLI reference for `scan`, `status`, `mark` and `unmark`; in `why.md`, "Scanning a home directory has to find something", "Owner decisions hold; chive's own are decided again", "A folder speaks for what is in it", "A scan accounts for what it meets" and the headings; `docs/PLAN-2026-12-01.md`, whole; `triage.csv` and `PLAN.md` where they name #15; the opening of `docs/lamdan/whole-repo-2026-10-06.md`, for the audit's own words about the list. The plan, the register and the document on the branch that holds D45 were read from this repository's own objects, and nothing of them was taken. The rest of `target-state.md` and `why.md` was not read for this ruling. No example block of `target-state.md` was changed and none was added: what `scan`, `status`, `holes` and `stats` print is as it was.

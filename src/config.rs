@@ -16,8 +16,10 @@ pub const CONFIG_TEMPLATE: &str = r#"# chive settings. Every key is optional —
 # `chive config init` writes this file once; after that only you write to it.
 # `chive config show` prints what chive is actually using.
 
-# Directories never scanned. Matched on the exact basename, so `.git` skips any
-# `.git` directory at any depth.
+# Directories not looked inside. Matched on the exact basename, so `.git` is
+# any `.git` directory at any depth. A name here is a guess, not a verdict on
+# the files: a directory you scan, mark, or name in a [[backup]] row is looked
+# inside whatever it is called.
 # ignore = [".git", ".svn", "node_modules", "target", "__pycache__", ".cache", "dist", "build", ".next", ".nuxt"]
 
 # ---------------------------------------------------------------------------
@@ -72,9 +74,9 @@ pub const CONFIG_TEMPLATE: &str = r#"# chive settings. Every key is optional —
 # '''
 "#;
 
-/// The directories never scanned. Matching is on the exact directory basename,
-/// so `.git` matches any `.git` dir at any depth. This is the default; the
-/// file overrides it wholesale.
+/// The directories not looked inside unless the owner named them. Matching is
+/// on the exact directory basename, so `.git` matches any `.git` dir at any
+/// depth. This is the default; the file overrides it wholesale.
 pub const DEFAULT_IGNORE: &[&str] = &[
     ".git",
     ".svn",
@@ -200,7 +202,7 @@ impl Config {
         toml::from_str(&text).map_err(|e| Error::parse(path.to_path_buf(), e.to_string()))
     }
 
-    /// Whether a directory with the given basename should be skipped.
+    /// Whether a directory with the given basename is on the ignore list.
     pub fn is_ignored(&self, basename: &str) -> bool {
         self.ignore.iter().any(|i| i == basename)
     }

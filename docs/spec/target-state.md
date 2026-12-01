@@ -87,7 +87,8 @@ link again.
 
 For one path, the first of these that applies decides:
 
-1. The path is inside an ignored directory — it is not cataloged at all.
+1. The path is behind a directory that is not looked inside ("Ignore list")
+   — it is not cataloged at all.
 2. The owner's mark pins a state (D20): the newest mark on the path itself, or
    failing that on the nearest folder above it (D35). `backed-up` carries the
    recipe the owner gave, to the file or to the folder (D43); `needs-backup`
@@ -125,7 +126,8 @@ code, so a rescan never changes what a verb just wrote.
 catalog with the reason (`[[skipped]]`) and said by `scan`, `holes` and
 `stats`. A scan also says how many directories it did not enter because of
 their name, and where they are. The ignore list applies to what is found
-inside the scanned directory, never to that directory itself.
+inside the scanned directory, never to that directory itself, and never to
+one the owner named (D46).
 
 **A backed-up file that has gone missing is kept.** It is what the archive is
 for. Its entry stays, `present = false`, and the scan says how many there are.
@@ -478,7 +480,9 @@ is a deletion.
 **A folder speaks for everything in it** (D35, D43). A mark on a folder
 governs every file below it, including files that turn up later. The deepest
 mark wins, and taking one back uncovers the one above. A folder has no entry
-of its own: each file in it carries the decision, decided by the owner.
+of its own: each file in it carries the decision, decided by the owner. A
+folder a scan would not look inside because of its name is looked inside
+once it is marked ("Ignore list", D46).
 
 **A recipe given to a folder is the recipe of every file in it** (D43).
 `{dest}` and `{path}` are still one file's. A recipe that names either
@@ -831,7 +835,8 @@ a folder above it.
 
 ## Ignore list
 
-Directories matching these names are never scanned:
+A directory with one of these names is not looked inside, wherever it is
+found:
 
 - `.git`
 - `.svn`
@@ -844,7 +849,41 @@ Directories matching these names are never scanned:
 - `.next`
 - `.nuxt`
 
-The ignore list is stored in the config file and is user-editable.
+Nothing behind such a name is cataloged. That is not a state: the files are
+neither backed up nor not needed, `clean` never removes them, and they are
+not in the archive. `scan` says how many directories it did not look inside,
+and where each one is (D37).
+
+**A name on the list is a guess, and what the owner named outranks it**
+(D46). The names are those of directories that programs fill with what they
+can make again. Three of them, `build`, `dist` and `target`, are also words
+people give to directories of their own work. So a directory is looked
+inside, whatever it is called, once the owner has named it:
+
+- by scanning it: `chive scan <the directory>`;
+- by a mark on it that stands, which is any mark but one taken back with
+  `unmark`;
+- by a `[[backup]]` row whose `path` it is.
+
+A single file the owner marked, or that a row names, is recorded wherever it
+is. A folder named inside a directory that is not looked inside is looked
+inside itself, and the rest of that directory is not.
+
+**Only what was named is looked at.** A mark on a folder speaks for the files
+a scan finds in it (D35). It does not open a listed directory further down:
+`chive mark Documents not-needed` leaves `Documents/build` as it was. The
+list applies again inside a directory the owner named, so `node_modules`
+inside a marked `build` is not looked inside until it is named too.
+
+`mark` and `unmark` re-decide a path by the same rule, so the next scan
+writes what the command wrote. Taking back the mark that named a directory
+closes it again, and `unmark` says so.
+
+The list is `ignore` in `config.toml`, and writing that key replaces the
+whole list. `chive scan --ignore <name>` adds a name for that one scan. A
+name the owner put on the list gives way to what they named in the same way:
+a mark is about one directory, and the list is about every directory of that
+name.
 
 ## Store layout
 
@@ -1057,7 +1096,8 @@ scan. The archive is the store, which every scan writes (D4).
 
 `--forget-missing` drops backed-up entries whose file is gone instead of
 keeping them for `restore` (D38). `--adopt` takes over a catalog written for a
-directory that is not on this machine (D41).
+directory that is not on this machine (D41). `--ignore <name>` adds a name to
+the ignore list for this scan.
 
 ```
 Scanned 8 files:

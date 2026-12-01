@@ -233,6 +233,14 @@ impl<'a> Governing<'a> {
     pub fn names(&self, path: &str) -> bool {
         self.newest.contains_key(path)
     }
+
+    /// Whether the owner's own word on `path` stands: a mark of its own that
+    /// was not taken back.
+    pub fn stands_on(&self, path: &str) -> bool {
+        self.newest
+            .get(path)
+            .is_some_and(|mark| mark.mark != MarkKind::Unmarked)
+    }
 }
 
 /// Two marks with one sequence number would make "newest wins" a coin flip.

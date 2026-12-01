@@ -138,4 +138,3 @@ fn a_failed_restore_puts_back_what_was_in_the_way() {
         assert_eq!(left, ["notes.md"], "{name}");
     }
 }
-

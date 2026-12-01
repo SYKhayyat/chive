@@ -245,7 +245,7 @@ impl App {
         self.scanner(library, &config, &root, &[], catalog.files(), |scanner| {
             let governing = catalog.marks().governing();
             let mut next = catalog.clone();
-            match scanner.entry_for(&root, rel, governing.of(rel))? {
+            match scanner.entry_for(&root, rel, &governing)? {
                 Some(entry) => next.upsert(entry)?,
                 None => next.remove(rel),
             }

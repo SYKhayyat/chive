@@ -2,7 +2,7 @@
 //!
 //! For one path, in order, the first that applies decides:
 //!
-//! 1. inside an ignored directory — not cataloged at all;
+//! 1. behind a directory that is not looked inside — not cataloged at all;
 //! 2. the owner's newest mark, on the path or on the nearest folder above
 //!    it, if it pins a state;
 //! 3. one of the owner's rules;
@@ -13,7 +13,7 @@
 //! 6. otherwise a hole, recorded with why each recipe declined.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
@@ -110,81 +110,47 @@ impl<'a> Scanner<'a> {
                 .is_some_and(|rest| rest.starts_with('/')),
             None => true,
         };
-        let start = match request.under {
-            Some(dir) => root.join(dir),
-            None => root.to_path_buf(),
+        let mut walk = Walk {
+            scanner: self,
+            root,
+            governing: &governing,
+            out: Scanned::default(),
+            walked: HashSet::new(),
+            entered: HashSet::new(),
         };
-        let mut out = Scanned::default();
-        let mut walked = HashSet::new();
-        let ignored = RefCell::new(BTreeMap::<String, Vec<String>>::new());
-        let walker = WalkDir::new(&start)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| {
-                // The directory being scanned is scanned, whatever it is
-                // called: the ignore list is about what is found inside it.
-                if e.depth() == 0 || !e.file_type().is_dir() {
-                    return true;
-                }
-                if self.skip_dirs.iter().any(|d| e.path().starts_with(d)) {
-                    return false;
-                }
-                let name = e.file_name().to_string_lossy();
-                if self.config.is_ignored(&name) || self.extra_ignore.iter().any(|i| *i == name) {
-                    ignored
-                        .borrow_mut()
-                        .entry(name.into_owned())
-                        .or_default()
-                        .push(shown(root, e.path()));
-                    return false;
-                }
-                true
-            });
-        for item in walker {
-            let entry = match item {
-                Ok(entry) => entry,
-                Err(e) => {
-                    out.skipped.push(Skipped {
-                        path: e.path().map(|p| shown(root, p)).unwrap_or_default(),
-                        why: match e.io_error() {
-                            Some(io) => format!("could not be read: {io}"),
-                            None => format!("could not be read: {e}"),
-                        },
-                    });
-                    continue;
-                }
-            };
-            if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+        match request.under {
+            None => walk.from(root)?,
+            Some(dir) if self.hidden_by(dir, Is::Directory, &governing).is_none() => {
+                walk.from(&root.join(dir))?
+            }
+            Some(_) => {}
+        }
+        // Sorted, so a folder the owner named is walked before anything named
+        // inside it is asked for.
+        let spoken_for: BTreeSet<&str> = governing
+            .paths()
+            .chain(self.library.bindings().keys().map(String::as_str))
+            .collect();
+        for path in spoken_for {
+            if walk.walked.contains(path) || walk.entered.contains(path) || !within(path) {
                 continue;
             }
-            let rel = match catalog_path(root, entry.path()) {
-                Ok(rel) => rel,
-                Err(why) => {
-                    out.skipped.push(Skipped {
-                        path: shown(root, entry.path()),
-                        why,
-                    });
-                    continue;
+            let abs = root.join(path);
+            if self.named(path, &governing) && is_directory(&abs) {
+                if !self.skip_dirs.iter().any(|d| abs.starts_with(d)) {
+                    walk.from(&abs)?;
                 }
-            };
-            if let Some(e) = self.entry_for(root, &rel, governing.of(&rel))? {
-                out.files.push(e);
-            }
-            walked.insert(rel);
-        }
-        let spoken_for = governing
-            .paths()
-            .chain(self.library.bindings().keys().map(String::as_str));
-        for path in spoken_for {
-            if walked.contains(path) || !within(path) {
                 continue;
             }
             let missing = Missing::from_forgetting(request.forget_missing);
             if let Some(e) = self.decide_unwalked(root, path, &governing, missing)? {
-                out.files.push(e);
+                walk.out.files.push(e);
             }
-            walked.insert(path.to_string());
+            walk.walked.insert(path.to_string());
         }
+        let Walk {
+            mut out, walked, ..
+        } = walk;
         for old in request.previous {
             if request.forget_missing || walked.contains(&old.path) || !within(&old.path) {
                 continue;
@@ -196,8 +162,24 @@ impl<'a> Scanner<'a> {
         }
         out.files.sort_by(|a, b| a.path.cmp(&b.path));
         out.missing.sort();
-        out.ignored = ignored.into_inner();
         Ok(out)
+    }
+
+    fn listed(&self, name: &str) -> bool {
+        self.config.is_ignored(name) || self.extra_ignore.iter().any(|i| i == name)
+    }
+
+    fn named(&self, rel: &str, governing: &Governing<'_>) -> bool {
+        named(rel, governing, self.library)
+    }
+
+    fn hidden_by<'p>(&self, rel: &'p str, is: Is, governing: &Governing<'_>) -> Option<&'p str> {
+        hidden_by(
+            rel,
+            is,
+            |name| self.listed(name),
+            |path| self.named(path, governing),
+        )
     }
 
     /// A backed-up file the last scan saw and this one did not: the entry to
@@ -282,6 +264,9 @@ impl<'a> Scanner<'a> {
         if !governing.names(rel) && !self.library.bindings().contains_key(rel) {
             return Ok(None);
         }
+        if self.hidden_by(rel, Is::NotADirectory, governing).is_some() {
+            return Ok(None);
+        }
         self.decide(root, rel, governing.of(rel), missing)
     }
 
@@ -295,21 +280,24 @@ impl<'a> Scanner<'a> {
     }
 
     /// What one path is, right now. `None` when it is not on this machine and
-    /// nobody has spoken for it: there is nothing to record.
+    /// nobody has spoken for it, or when a scan would not look at it: there
+    /// is nothing to record.
     ///
     /// The single owner of this question. A scan and every verb go through
     /// here, so a rescan can never disagree with what a verb just wrote.
-    ///
-    /// `mark` is the mark that governs the path: its own, or a folder's.
     pub fn entry_for(
         &self,
         root: &Path,
         rel: &str,
-        mark: Option<&Mark>,
+        governing: &Governing<'_>,
     ) -> Result<Option<FileEntry>> {
-        self.decide(root, rel, mark, Missing::Kept)
+        if self.hidden_by(rel, Is::NotADirectory, governing).is_some() {
+            return Ok(None);
+        }
+        self.decide(root, rel, governing.of(rel), Missing::Kept)
     }
 
+    /// `mark` is the mark that governs the path: its own, or a folder's.
     fn decide(
         &self,
         root: &Path,
@@ -441,6 +429,137 @@ impl Scanner<'_> {
         let spelled = crate::probe::symlink::portable_target(&target, root, home.as_deref());
         Some(crate::model::RecipeCall::new(recipe, [("target", spelled)]))
     }
+}
+
+/// One walk of the tree: from the directory scanned, and then from each
+/// directory the owner named that the walk before it did not enter.
+struct Walk<'w, 'a> {
+    scanner: &'w Scanner<'a>,
+    root: &'w Path,
+    governing: &'w Governing<'w>,
+    out: Scanned,
+    /// Every path decided so far.
+    walked: HashSet<String>,
+    /// Every directory looked inside so far.
+    entered: HashSet<String>,
+}
+
+impl Walk<'_, '_> {
+    /// Decide every file below `start`. `start` itself is looked inside
+    /// whatever it is called: the owner named it, by scanning it, marking it
+    /// or declaring it. The ignore list is about what is found inside.
+    fn from(&mut self, start: &Path) -> Result<()> {
+        let (scanner, root, governing) = (self.scanner, self.root, self.governing);
+        let ignored = RefCell::new(Vec::<(String, String)>::new());
+        let walker = WalkDir::new(start)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 || !e.file_type().is_dir() {
+                    return true;
+                }
+                if scanner.skip_dirs.iter().any(|d| e.path().starts_with(d)) {
+                    return false;
+                }
+                let name = e.file_name().to_string_lossy();
+                let named =
+                    || catalog_path(root, e.path()).is_ok_and(|rel| scanner.named(&rel, governing));
+                if scanner.listed(&name) && !named() {
+                    ignored
+                        .borrow_mut()
+                        .push((name.into_owned(), shown(root, e.path())));
+                    return false;
+                }
+                true
+            });
+        for item in walker {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(e) => {
+                    self.out.skipped.push(Skipped {
+                        path: e.path().map(|p| shown(root, p)).unwrap_or_default(),
+                        why: match e.io_error() {
+                            Some(io) => format!("could not be read: {io}"),
+                            None => format!("could not be read: {e}"),
+                        },
+                    });
+                    continue;
+                }
+            };
+            if entry.file_type().is_dir() {
+                if let Ok(rel) = catalog_path(root, entry.path()) {
+                    self.entered.insert(rel);
+                }
+                continue;
+            }
+            if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+                continue;
+            }
+            let rel = match catalog_path(root, entry.path()) {
+                Ok(rel) => rel,
+                Err(why) => {
+                    self.out.skipped.push(Skipped {
+                        path: shown(root, entry.path()),
+                        why,
+                    });
+                    continue;
+                }
+            };
+            let mark = governing.of(&rel);
+            if let Some(e) = scanner.decide(root, &rel, mark, Missing::Kept)? {
+                self.out.files.push(e);
+            }
+            self.walked.insert(rel);
+        }
+        for (name, place) in ignored.into_inner() {
+            self.out.ignored.entry(name).or_default().push(place);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a path is asked about as a directory or as what may be in one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Is {
+    Directory,
+    NotADirectory,
+}
+
+/// Whether the owner named `rel` itself: a mark on it that stands, or a
+/// `[[backup]]` row.
+pub fn named(rel: &str, governing: &Governing<'_>, library: &Library) -> bool {
+    governing.stands_on(rel) || library.bindings().contains_key(rel)
+}
+
+/// The directory that keeps `rel` out of a scan's sight, if one does: the
+/// nearest one at or above it whose name is `listed`, unless the owner
+/// `named` that directory or something between it and `rel`.
+pub fn hidden_by(
+    rel: &str,
+    is: Is,
+    listed: impl Fn(&str) -> bool,
+    named: impl Fn(&str) -> bool,
+) -> Option<&str> {
+    let mut at = rel;
+    let mut is = is;
+    loop {
+        if named(at) {
+            return None;
+        }
+        let (above, name) = match at.rsplit_once('/') {
+            Some((above, name)) => (Some(above), name),
+            None => (None, at),
+        };
+        if is == Is::Directory && listed(name) {
+            return Some(at);
+        }
+        at = above?;
+        is = Is::Directory;
+    }
+}
+
+fn is_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// What a scan does with the backed-up files that are gone.
@@ -646,6 +765,36 @@ args = { src = "zshrc" }
         let entries = fx.scan(&MarkLog::default());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "src/main.rs");
+    }
+
+    #[test]
+    fn a_listed_name_hides_what_is_below_it_down_to_what_the_owner_named() {
+        fn hides<'p>(rel: &'p str, is: Is, named: &[&str]) -> Option<&'p str> {
+            let listed = |name: &str| ["build", "node_modules"].contains(&name);
+            hidden_by(rel, is, listed, |path| named.contains(&path))
+        }
+        let file = Is::NotADirectory;
+        assert_eq!(hides("docs/build/a.pdf", file, &[]), Some("docs/build"));
+        assert_eq!(hides("docs/build", Is::Directory, &[]), Some("docs/build"));
+        assert_eq!(hides("docs/build", file, &[]), None);
+        assert_eq!(hides("docs/build/a.pdf", file, &["docs/build"]), None);
+        assert_eq!(hides("docs/build/a.pdf", file, &["docs/build/a.pdf"]), None);
+        assert_eq!(
+            hides("docs/build/fig/a.svg", file, &["docs/build/fig"]),
+            None
+        );
+        assert_eq!(
+            hides("docs/build/a.pdf", file, &["docs"]),
+            Some("docs/build")
+        );
+        assert_eq!(
+            hides("build/node_modules/p/i.js", file, &["build"]),
+            Some("build/node_modules")
+        );
+        assert_eq!(
+            hides("build/node_modules/p/i.js", file, &["build/node_modules"]),
+            None
+        );
     }
 
     #[test]

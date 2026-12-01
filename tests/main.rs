@@ -13,6 +13,7 @@ mod a_file_is_absent_when_nothing_or_a_directory_is_at_its_place_tests;
 mod a_files_category_is_read_from_its_name_and_never_from_its_bytes_tests;
 mod a_home_directory_scan_finds_real_recipes_tests;
 mod a_mark_on_a_folder_speaks_for_everything_in_it_tests;
+mod a_name_on_the_ignore_list_gives_way_to_what_the_owner_named_tests;
 mod a_recipe_resolves_on_the_machine_that_restores_tests;
 mod a_scan_accounts_for_every_file_it_meets_tests;
 mod an_archive_from_elsewhere_does_not_run_its_own_shell_text_unasked_tests;
@@ -42,6 +43,7 @@ const DECLARED: &[&str] = &[
     "a_files_category_is_read_from_its_name_and_never_from_its_bytes_tests",
     "a_home_directory_scan_finds_real_recipes_tests",
     "a_mark_on_a_folder_speaks_for_everything_in_it_tests",
+    "a_name_on_the_ignore_list_gives_way_to_what_the_owner_named_tests",
     "a_recipe_resolves_on_the_machine_that_restores_tests",
     "a_scan_accounts_for_every_file_it_meets_tests",
     "an_archive_from_elsewhere_does_not_run_its_own_shell_text_unasked_tests",
