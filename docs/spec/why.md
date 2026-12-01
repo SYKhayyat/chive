@@ -1000,6 +1000,38 @@ repository ignores it. How often one of the three holds work that nothing
 else holds has not been measured on a real home (D46 says why, and how to).
 Until it is, a wrong guess costs a line in every scan and one `mark`.
 
+## What the document shows, chive does (D45)
+
+`target-state.md` shows what chive prints, the files it reads and the lines
+an owner types, and those blocks are the part of it most often copied. They
+were also the one part nothing checked. An audit found six of them wrong
+(#61). They were written again and compared by hand, and two days of rulings
+later three were wrong again: a library row short of what D42 added, a plan
+short of what D40 added, and a category no table has. Two more had been wrong
+all along and reading a file back could not show it: an entry without the
+category its recipe gives, and a mark with no entry beside it. They were
+found by asking chive what it writes.
+
+Two repairs were on the table. One deletes the examples and keeps what chive
+prints in a test file. Then the canonical document no longer shows the
+program, and a change to its output is a change to a test, which nobody has
+to ask about. The other keeps the examples and makes a test read them. Then
+the output cannot change unless the document does, and a change to the
+document is the owner's. That is the rule `CLAUDE.md` already has for
+behaviour a user would notice, with something behind it.
+
+So every block is held, by kind: what is printed, to the byte; a command
+line, by chive accepting it; a file, by chive reading it and doing what the
+words beside it say; the store, by a store. The list of blocks is written in
+the test, so that deleting an example fails as surely as changing one, and a
+new block fails until something holds it. Each block is also shown to its own
+check with one thing changed, and the check must fail: a check that looks at
+nothing would otherwise pass for ever.
+
+An example is still only an example. Where a block and the binary disagree,
+the rules written in words say which of them is wrong, and where they are
+silent the document stands.
+
 ## Non-goals
 
 Byte recovery and inode forensics are a different product (D0). The restore

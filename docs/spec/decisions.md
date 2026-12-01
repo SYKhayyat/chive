@@ -17,6 +17,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
 | D43 | A recipe for a folder: may one recipe stand for a tree, and what `{dest}` means then (#39) | **ruled by delegation 11-30** | Yes, and `{dest}` is still one file's place. The owner's instruction was to write the answer; none was named. See "Decided 11-30" below; the owner's to reverse. |
 | D44 | Grouped rendering: rows that belong to one another, said as one group (#41) | **ruled by delegation 11-30** | `status` lists neighbouring files that one mark of the owner's decided as one group, and says once what stands under them. Rows that only read alike are not joined. The owner's instruction named the aim and that boundary and asked for the smallest honest version; the shape is the agent's. See "Decided 11-30" below; the owner's to reverse. |
+| D45 | The examples in `target-state.md`: held by a test, or deleted (#61) | **ruled by delegation 12-01** | Held. What a fenced block of `target-state.md` shows is what chive does, and one test file holds the real binary to every block; a block nothing holds fails the suite, and so does a check that notices nothing. The owner's instruction was to settle the next unresolved item; no answer was named. See "Decided 12-01, after the audit of the plan" below. |
 | D46 | The default ignore list, and what a path behind a name on it is (#15) | **ruled by delegation 12-01** | A name on the list is a guess about a directory and no verdict on its files. What the owner named, by scanning it, marking it or declaring it, is looked at whatever it is called, and nothing else behind the name is. The ten names stay; whether `build`, `dist` and `target` belong among them was not measured on a real home. The owner's instruction was to settle the next item of the open list; no answer was named. See "Decided 12-01, the next of the open list" below. |
 
 ## Ruled decisions
@@ -464,7 +465,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D12; #42, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, D3 and D7 until they were ruled on 12-01, D4, with #44, until it was ruled later the same day, and #15 (the default ignore list) until D46 after that. `docs/PLAN-2026-12-01.md` puts everything still unresolved, here and elsewhere in this file, in the order it has to be settled in.
+- D1, D2, D12; #42. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, D3 and D7 until they were ruled on 12-01, D4, with #44, until it was ruled later the same day, #15 (the default ignore list) until D46 after that, and #61 until D45 after that. `docs/PLAN-2026-12-01.md` puts everything still unresolved, here and elsewhere in this file, in the order it has to be settled in.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -906,3 +907,117 @@ and saying so.
   - The verbs as they were, deciding a path whether or not a scan looks at it: the same three.
   - In the last four, no test that existed before this ruling failed: nothing had held any of it.
 - **Read, and not read**: in `target-state.md`, "How a state is assigned during a scan", "What a scan must not lose", "The owner's marks", "Ignore list", and the CLI reference for `scan`, `status`, `mark` and `unmark`; in `why.md`, "Scanning a home directory has to find something", "Owner decisions hold; chive's own are decided again", "A folder speaks for what is in it", "A scan accounts for what it meets" and the headings; `docs/PLAN-2026-12-01.md`, whole; `triage.csv` and `PLAN.md` where they name #15; the opening of `docs/lamdan/whole-repo-2026-10-06.md`, for the audit's own words about the list. The plan, the register and the document on the branch that holds D45 were read from this repository's own objects, and nothing of them was taken. The rest of `target-state.md` and `why.md` was not read for this ruling. No example block of `target-state.md` was changed and none was added: what `scan`, `status`, `holes` and `stats` print is as it was.
+
+## Decided 12-01, after the audit of the plan, under the owner's instruction to settle the next item
+
+After D46 the open list ("Still open after 11-29") read: versions, Scale, D1,
+D2, D12, #42 and #61. The owner's instruction, later on 12-01, was to audit
+every mark `docs/PLAN-2026-12-01.md` calls settled, and then: *"settle the
+next unresolved item the way D4 and D46 were settled: the ruling in the file
+in the project's own voice, the code agreeing, and a test that fails if the
+ruling were reversed."* No answer was named. D45 is therefore **ruled by
+delegation**, like D3, D4, D7, D32–D44 and D46: made by the agent that did
+the work, on that instruction, and the owner's to reverse.
+
+**Why #61 is next.** The plan has it fourth. Before it, items 0 and 1 are
+settled, item 2 is the owner's reading of rulings already made, and item 3 is
+a workflow that proves nothing until it has run on the owner's account. #61
+is the first that is a decision, and the first on the open list above. Every
+ruling still to come that changes what a command prints — the archive's own
+state, folders in the views, the defects in the exit codes — adds a block to
+`target-state.md` or changes one. While nothing held the blocks, each of
+those would have added one more thing checked by eye.
+
+**Where this entry comes from.** It was written earlier on 12-01 on the
+branch `ink-mac/2026-12-01-d45-spec-blocks`, commit `b992f44`, from a tree
+that had D4 and not D46, and was never merged; D46's preamble leaves the
+number for it. The ruling, its table and its test are that branch's. They
+were brought into this tree and nothing was taken on trust: every check was
+run against this binary, every reversal was built again, and more was asked
+of the blocks than the branch's test asked. What that found is said below,
+each time with the words "in this tree". What the branch found and this tree
+did not take again is said too.
+
+### D45 — What `target-state.md` shows in a block is what chive does (ruled by delegation 12-01; closes #61)
+
+#61 is the number `PLAN.md` gives it. `triage.csv` lists the same finding against issue 58 on GitHub.
+
+**The ruling.** A fenced block in `target-state.md` is an example of the
+rules written in words around it, and chive does what it shows. Every block is
+held to the real binary by a test, on a machine the test builds. A block that
+no test holds fails the suite, and so does a test whose block is gone. The
+word after the fence says what the block shows, and that says how it is held.
+
+| The word after the fence | The block shows | chive is held to it by |
+|---|---|---|
+| none | what a command prints | printing exactly that, to the byte, on the machine the test builds for it |
+| `bash` | a command line | accepting it: the command is there and takes every option on the line. A line that can be typed, as it stands or with a file where it says `<path>`, is typed |
+| `toml` | a file chive reads or writes | reading it as it is written, and doing what the words beside it say. What a catalog shows of a category, and of what the owner decided, is what chive writes when asked |
+| `text` | the directory the store is | a store that holds those names and no others |
+
+`the_spec_holds_the_kinds_of_block_the_register_says_and_no_others` reads this
+table out of this file: the document has blocks of these four kinds and of no
+other. `chive_does_what_every_block_of_the_spec_shows` runs the check for
+every block and names each one that fails. Both are in
+`tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs`, whose list
+`HELD` has one line for each of the document's 37 blocks.
+
+That list is written in the test and read from nowhere, and
+`the_spec_still_shows_its_thirty_seven_blocks` states the count itself: 12
+printed, 14 command lines, 10 files, 1 directory. So the two ways of
+reversing this ruling each fail something without this entry being touched.
+Deleting an example leaves a line of `HELD` with no block. Leaving an example
+unheld leaves a block with no line.
+
+There is a third way, and until this tree nothing failed for it: a check
+that looks at nothing. `no_block_can_change_without_its_check_failing` shows
+every block to its own check with one thing changed — a letter of what is
+printed, the command of a command line, the first key of a file, the first
+name in the directory — and the check must fail.
+
+- **Found**, on the real binary:
+  - **The test that held the blocks was lost two days before, and the blocks had already moved.** It was written on 11-29, found no block wrong, and was not carried through the merge of that day (see "Merging the spec-conformance attempt"). Run against the binary of 12-01, 7 of its 11 checks failed. That count is the branch's; the old test was not run again in this tree.
+  - **Three blocks were wrong, each against a rule the same document states in words.** The `dpkg` row had no `list`, though "Installed packages" says a manager is asked what was installed on purpose and D42 names `apt-mark showmanual`. The restore plan, here and in `README.md`, ended before the paragraph D40 added, which says a yes to the plan does not run the shell text an archive brings; the sentence after the block already described it. The catalog example called `.venv/pyvenv.cfg` a `config`, and `cfg` is in no row of the Categories table. That one was never true, and importing a catalog never showed it: an import carries any word across. In this tree each of the three corrections was taken out again, and the test failed on that block.
+  - **In this tree, all 37 blocks passed as the branch left them.** D46's preamble says one block on the branch still disagreed with the binary. By the branch's test, on this binary, after D46, none did.
+  - **In this tree, two more blocks were wrong, and the branch's test passed both.** Each was found by asking chive and not by reading the file back. The package entry under "Recipes", here and in `README.md`, showed no `category`. "Categories" says a `backed-up` file whose name says nothing takes its recipe's, and names `install-package`: `program`. `chive mark opt/bin/rg backed-up --recipe install-package …` writes `category = "program"`. And the catalog example had a mark on `Downloads/installer.apk` and no entry for that path. "How a state is assigned during a scan" says a path the owner has spoken for is recorded, here or not. The example's three marks, said through `mark`, leave three entries decided by the owner, and the example showed two. Both are of the kind the `config` was: a catalog chive reads without a word and would not have written.
+  - **The other four failures were the old test's**, by the branch's account. The document's `scan` block had been rewritten to show every paragraph a scan may add, and the test's machine had nothing for them to say. The dead link pointed somewhere else, the scratch file was a byte short, the branch had another name, and a second rule had been added to the document where the test counted settings.
+  - **No block was right where the binary was wrong.** No line of `src/` changed under this ruling.
+  - **The blocks are of one machine, and it can be built.** Eight files: a dead link, a link into a dotfiles repository, two files of that repository on a pushed branch and one it has not been told about, a thesis, an installer, a photograph. The `scan` block is that machine scanned a second time after one pushed file was deleted, with two package managers, a directory it may not read and two `node_modules`. `status`, `holes`, `stats`, `mark`, `unmark` and `clean` are that machine after two marks. The restore plan and the run are its archive on a second machine.
+- **The question**: the document is canonical and shows examples. Are the examples kept and held to the binary, or deleted, with the rule each one showed stated in words and the output asserted in a test file?
+- **Ruling**: the paragraph and the table above.
+  - **The words decide which side is wrong.** Where a block and the binary part company, the rule written in words says which of them moved. Where the words are silent, the document stands as its first line says, and the code is wrong. All five wrong blocks were of the first kind.
+  - **A change to what chive prints is a change to `target-state.md`.** It cannot be made in the code alone any more: the suite fails until the block says the new thing. `CLAUDE.md` already makes a change a user would notice the owner's, and a change to that document the owner's. This is the same rule with a test behind it.
+  - **Printed means every byte.** The whole of what the command writes to its output is the block, less the space at its end. An excerpt cannot be held that way, so the `status` block, which showed six of the machine's eight rows, now shows the eight.
+  - **A command line is held in both directions.** No line shows an option its command lacks, and `the_spec_shows_every_option_every_command_takes` holds the other side: every option a command takes is on some line for it. `--config-dir` and `--declare` are said once, above the reference, and `--help` is not written down. In this tree three things were added, because a word on a line that is neither the command nor an option was held only where the line could be typed as it stood. A line whose only blank is `<path>` is typed with a file of the machine, so `needs-backup`, `not-needed`, `guess-first` and `unmark` are each given to chive. A blank that offers words, as `<backed-up|needs-backup|not-needed|guess-first>` does, may offer only words that some typed line gives that command in that place. A bare word offered in brackets, as in `chive library [show | fetch]`, is a command of its own and is asked for its help.
+  - **A file is read by the binary, and then asked to do what the words say.** The two library rows are the rows `src/library/builtin.toml` ships, key for key. The declaration backs up the file it names. Each rule decides the files the paragraph beside it says it decides, and leaves the ones it says it leaves. The policies are the defaults. The catalog is read and written back key for key. Then chive is asked two things that reading a file back cannot show. Each entry's category, in the catalog and in the package entry under "Recipes", is the one chive gives: by the name, and where the name says nothing, by the recipe the entry names. And the marks the example shows, said through `mark` on a machine that has the files the example says are here, leave exactly the entries the example says the owner decided, key for key but for size and date.
+  - **The directory is the store a real run leaves.** After `config init`, a scan, a library file and a declaration named by URL, the store holds what the block shows and `.lock`, which the document says is not part of the archive. The block is now fenced `text`, so that a block with no word after the fence is always something printed.
+  - **`README.md` is held with it.** Its restore plan must be the spec's, word for word. Each of its other blocks is either one of the spec's unchanged, or command lines held as the spec's are, or one of three files held by the same checks. A block that is none of those fails `the_readme_shows_nothing_the_spec_s_checks_do_not_hold`.
+- **Why not delete the blocks**, which is what the audit of 10-06 asked for (L1-f): it was not built. The blocks are 320 of the document's 1,369 lines, and they are the only place the catalog's layout, a library row and a whole plan are shown rather than described. Deleting them moves what chive prints into a test file, where a change to it is a change to a test and no longer a change to the canonical document, so the rule that makes it the owner's stops applying. And the audit's reason was that the blocks have no checker. Tests in ten files of this repository already read a table, a sentence or a number out of a document and hold the code to it, and two of them were written when the document turned out to be the side that was wrong (D8, D42). The checker is the project's own habit, applied to the one genre it had skipped.
+- **Why not hold them by hand once more**: it was done on 11-28, and three days later five blocks were wrong.
+- **What it costs**:
+  - **Two blocks are a Mac's.** The restore plan refuses the package "for want of `brew`", and the run shows `cp` wording its failure the BSD way. Another system names its own manager and words the failure its own way, so those two are checked on macOS and pass unchecked anywhere else. They are still counted, and still must be there.
+  - **The `scan` block needs a directory chive may not read.** Run as root, nothing is unreadable, and that block cannot be printed. Not tried.
+  - **Nothing here has run on Linux.** It was written and run on macOS with Rust 1.100.
+  - **Every change of wording is two edits**, the code and the block, in one commit.
+  - **A fake `brew` is on the scratch `PATH` of one test**, beside the fake `cargo`, and answers `brew leaves` only.
+  - **The check for a `text` block reads one layout.** A second directory drawn in the document would need a check of its own, and the test says so when it meets one.
+  - **A value chive only carries is not held.** Measured in this tree, once: every line of every block was changed by one character, one line at a time, and the test file run. Of the 99 lines of the 12 printed blocks, none could change. Of the 175 lines of the other 25 blocks that are not a comment, 44 could, with nothing failing. They are: the values of a `[[packages]]` row (6); in the catalog example the root, the host, the time, the counter, what a scan could not read and why, every size and date, the arguments of `checkout-repo`, the reasons under `declined`, where the dead link led, and the last letter of two paths (28); `needs` in the declaration (1); the name of a blank, such as `<file>` or `<n>` (6); and shell text inside quotes (3). chive reads each of them and holds none to anything. The script that took the count was not kept, so no command produces the figure again and nothing holds it. What is kept is the test that changes one thing in each block.
+  - **A blank with another name is not typed.** `chive unmark <path>` is typed; written `chive unmark <file>` it would be held by its options alone, and it has none.
+- **Found and not ruled**:
+  - `chive config show` prints the two policies as `Refuse` and `Warn`, the names in the source, where `config.toml` takes `"refuse"` and `"warn"`. The document shows no output for `config show`, so no block disagrees.
+  - `scan` counts a backed-up file that is no longer here among the files it "Scanned": the block's `Scanned 8 files` is seven files on disk and one kept under D38. The document and the binary agree; whether the word is right is not ruled here.
+  - `tests/a_scan_accounts_for_every_file_it_meets_tests.rs` still reads the `scan` block for the order of its paragraphs, on another machine. It is weaker than the check here and was left.
+  - The catalog example is still not a catalog one scan wrote. Its sizes and dates are made up, and its reasons under `declined` are the binary's words copied by hand: the `holes` block shows the same three reasons and is held to the byte, and nothing compares the two. Whether an example of a file must be a file chive wrote, whole, is not ruled here. This entry asks it of the categories and of what the owner decided, and of nothing else.
+- **Not built**:
+  - A check of `decisions.md`'s own examples, or of `why.md`, which has no block. The tables in this register that a test reads are held by those tests.
+  - The blocks of `docker/integration/README.md`.
+  - Output for the commands the document shows none for: `library`, `config`, `export`, `import`, and `clean` without `--dry-run`.
+  - The Linux form of the two restore blocks.
+- **Reversing it**: `tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs` and its two lines in `tests/main.rs`; the fake `brew` in `tests/fake_tools/mod.rs`; "What a block shows" in `target-state.md` and the sentence about the machine above the CLI reference; "What the document shows, chive does" in `why.md`; this entry. The seven changes to the blocks themselves stand either way: the five that were wrong were wrong, and the other two are the whole `status` listing and the word `text` on one fence.
+- **Checked by building the reversal**: twenty-three were built in this tree, each alone. The branch's ten are among them and each failed as the branch says.
+  - **The ruling reversed.** A block added that nothing holds, the `stats` example deleted, which is the other answer applied to one block, and the line for the `stats` block taken out of `HELD`: each fails `chive_does_what_every_block_of_the_spec_shows`, `the_spec_still_shows_its_thirty_seven_blocks` and `no_block_can_change_without_its_check_failing`. The `text` row struck from the table above: `the_spec_holds_the_kinds_of_block_the_register_says_and_no_others`. The check for the `stats` block replaced by one that looks at nothing: `no_block_can_change_without_its_check_failing`, and no other test of the suite.
+  - **A block changed.** One character of the `holes` block; `--force` put on the `scan` line; a state misspelt on a line that says `<path>`; a word of the choice misspelt; `fetch` misspelt in `[show | fetch]`: each fails `chive_does_what_every_block_of_the_spec_shows`, which names the block. `--adopt` left off the `scan` line fails `the_spec_shows_every_option_every_command_takes`.
+  - **A correction taken out.** The `dpkg` row without `list`; the plan without D40's paragraph; the catalog's `config` given back; the package entry without `category`; the marked installer without its entry; the `status` block as six rows of eight; the store layout fenced with no word. Each fails on its block. The plan and the package entry fail `the_readme_shows_nothing_the_spec_s_checks_do_not_hold` as well, since `README.md` then shows a block the spec does not.
+  - **`README.md` changed alone.** Its package entry without `category`, and one word of its plan: `the_readme_shows_nothing_the_spec_s_checks_do_not_hold`.
+  - **The binary changed.** One word of the `scan` summary in `src/cli.rs` ("the rest are left" to "the rest stay"), and one of the restore plan ("only if still missing" to "only if missing"): the whole suite was run for each, `chive_does_what_every_block_of_the_spec_shows` failed, and no test that existed before this ruling did. Nothing else holds those words. `category = "program"` taken off `install-package` in `src/library/builtin.toml`: that test fails on the package entry, with four older tests.
+- **Read, and not read**: every fenced block of `target-state.md` and of `README.md`, with the paragraphs on either side of each; in `target-state.md` also the opening, "Categories", "Store layout" and the whole CLI reference; `docs/lamdan/whole-repo-2026-10-06.md`, L1-f and its closing sections; the test of 11-29 as it stands on `origin/ink-farm/2026-11-29-conformance`, read from this repository's own objects. The rest of `target-state.md` and all of `why.md` but its headings and "The archive is the store" were not read for this ruling. That is the branch's reading. In this tree: this entry and its test, whole, from the branch's commit; every block of `target-state.md` and of `README.md`; in `target-state.md`, the opening, "Recipes" as far as the library, "Categories", "Catalog TOML schema", and the paragraph of "How a state is assigned during a scan" about a path the owner has spoken for; in `why.md`, the two sections for D45 and D46; `docs/PLAN-2026-12-01.md`, whole. Nothing was run on Linux, or as root.

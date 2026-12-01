@@ -20,6 +20,7 @@ mod an_archive_from_elsewhere_does_not_run_its_own_shell_text_unasked_tests;
 mod backed_up_means_the_file_would_really_come_back_tests;
 mod cli_tests;
 mod defects_that_lost_data_tests;
+mod every_block_the_spec_shows_is_held_to_the_binary_tests;
 mod fake_tools;
 mod harness;
 mod holes_say_which_recipes_declined_tests;
@@ -50,6 +51,7 @@ const DECLARED: &[&str] = &[
     "backed_up_means_the_file_would_really_come_back_tests",
     "cli_tests",
     "defects_that_lost_data_tests",
+    "every_block_the_spec_shows_is_held_to_the_binary_tests",
     "holes_say_which_recipes_declined_tests",
     "installed_packages_are_part_of_the_archive_tests",
     "not_needed_is_not_the_same_as_delete_it_tests",

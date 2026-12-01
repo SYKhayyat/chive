@@ -2,6 +2,15 @@
 
 This document is canonical. If code disagrees with this document, the code is wrong.
 
+**What a block shows, chive does** (D45). Every fenced block here is an example
+of the rules written around it, and each is held to the real binary by
+`tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs`, on a machine
+that test builds: a block with no word after the fence is what a command
+prints, to the byte; a `bash` block is a command line chive accepts; a `toml`
+block is a file chive reads or writes; the `text` block is the store. A block
+no test holds fails the suite. So what chive prints is changed here, in the
+same change as the code, and not in the code alone.
+
 ## What chive is
 
 chive is the `home.nix` you never wrote: an imperative NixOS configuration, read
@@ -159,6 +168,7 @@ path = "opt/bin/rg"
 state = "backed-up"
 decided_by = "chive"
 recipe = "install-package"
+category = "program"
 
 [files.args]
 kind = "system"
@@ -243,6 +253,8 @@ name_match = '^([^: ]+)'              # capture 1, against trimmed stdout, is th
 territory = ["/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt", "/var/lib/dpkg"]
 install = ["apt-get", "install", "-y", "--reinstall", "{package}"]
 root = true                           # through `sudo`, unless chive is root already
+list = ["apt-mark", "showmanual"]     # what the owner installed on purpose (D42)
+list_match = '^(\S+)$'
 changed = ["dpkg", "--verify", "{package}"]            # which of its files were edited
 changed_match = '^(?:..5\S*|missing)\s+(?:[a-z]\s+)?(/.*)$'
 ```
@@ -629,6 +641,8 @@ Refused — cannot be done on this machine, so nothing will be run for these: 1
       install-package: needs brew, which is not on this machine
 
 Not in this plan: 2 hole(s) the archive has no recipe for (`chive holes`).
+
+1 of these files is rebuilt by a shell command written in the archive itself (the `sh -c` lines above). Saying yes to the plan does not run it: that takes --run-commands, or a yes of its own when asked.
 ```
 
 `--dry-run` stops after the plan. Otherwise chive asks `Apply this plan? [y/N]`
@@ -889,7 +903,7 @@ name.
 
 The config directory defaults to `~/.config/chive/`. It is a git-worthy directory (the versionable part).
 
-```
+```text
 ~/.config/chive/
 ├── config.toml          # ignore list, declarations, rules, policies
 ├── catalog.toml         # the catalog: entries + the owner's marks (versionable)
@@ -993,9 +1007,16 @@ relink = "not a symbolic link"
 path = ".venv/pyvenv.cfg"
 state = "not-needed"                     # not backed up, and left where it is
 decided_by = "owner"
-category = "config"
 size = 120
 modified = "2026-10-06T00:54:00Z"
+
+[[files]]
+path = "Downloads/installer.apk"
+state = "not-needed"
+decided_by = "owner"
+removable = true                         # the owner said it may go
+size = 52428800
+modified = "2026-03-02T09:30:00Z"
 
 [[files]]
 path = ".old-profile"
@@ -1083,6 +1104,14 @@ overwrites a catalog it could not read.
 
 Global options: `--config-dir <dir>`, and `--declare <path-or-url>` (repeatable).
 
+What the commands print is shown below for one machine. Its home holds eight
+files: a link to nothing, a link into a dotfiles repository, two files that
+repository has pushed and one it has not been told about, a thesis, an
+installer and a photograph. The owner has said how the thesis is backed up and
+that the installer may be removed. The `scan` shown is from before those two
+marks, on a day when one of the pushed files had been deleted. The folder
+`conf/emacs.d` under `chive mark` is another machine's, with three files in it.
+
 ### chive scan
 
 ```bash
@@ -1146,6 +1175,9 @@ not-needed   owner       -        Downloads/installer.apk
 needs-backup chive       image    Pictures/photo.nef
 backed-up    chive       code     dotfiles/emacs/init.el
     checkout-repo branch=main file=emacs/init.el repo=dotfiles url=https://example.com/me/dotfiles.git
+needs-backup chive       document dotfiles/scratch.txt
+backed-up    chive       -        dotfiles/zshrc
+    checkout-repo branch=main file=zshrc repo=dotfiles url=https://example.com/me/dotfiles.git
 ```
 
 ### chive holes

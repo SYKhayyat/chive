@@ -5,8 +5,9 @@
 //! a fixture, write only under the scratch `$HOME`, and log every call.
 //!
 //! Two of them are made-up managers declared to chive by [`HARNESS_LIBRARY`],
-//! so the suite means the same thing on Linux and macOS. `cargo` is a fake of a
-//! real tool, answering in cargo's real output format to chive's built-in row.
+//! so the suite means the same thing on Linux and macOS. `cargo` and `brew` are
+//! fakes of real tools, each answering chive's built-in row in the real tool's
+//! output format.
 
 use std::path::Path;
 
@@ -110,6 +111,15 @@ done < "$CHIVE_FAKE_CRATES"
 [ "$found" = 0 ] || { echo "error: could not find \`$2\` in registry" >&2; exit 101; }
 "#;
 
+/// `brew leaves`: prints every package the fixture says the owner installed on
+/// purpose, one to a line, as Homebrew does. It answers nothing else.
+const BREW: &str = r#"#!/bin/sh
+echo "brew $*" >> "$CHIVE_FAKE_LOG"
+[ "$1" = "leaves" ] || exit 1
+[ -f "$CHIVE_FAKE_INSTALLED" ] || exit 0
+cat "$CHIVE_FAKE_INSTALLED"
+"#;
+
 /// The script for a fake tool, or `None` for a name that is not one.
 pub fn script(tool: &str) -> Option<String> {
     match tool {
@@ -118,6 +128,7 @@ pub fn script(tool: &str) -> Option<String> {
         "pm-list" => Some(PM_LIST.to_string()),
         "pm-install" | "alt-install" => Some(INSTALL.replace("@NAME@", tool)),
         "cargo" => Some(CARGO.to_string()),
+        "brew" => Some(BREW.to_string()),
         _ => None,
     }
 }

@@ -109,6 +109,8 @@ Refused — cannot be done on this machine, so nothing will be run for these: 1
       install-package: needs brew, which is not on this machine
 
 Not in this plan: 2 hole(s) the archive has no recipe for (`chive holes`).
+
+1 of these files is rebuilt by a shell command written in the archive itself (the `sh -c` lines above). Saying yes to the plan does not run it: that takes --run-commands, or a yes of its own when asked.
 ```
 
 The catalog's root is the old machine's. When that directory does not exist
@@ -134,6 +136,7 @@ path = "opt/bin/rg"
 state = "backed-up"
 decided_by = "chive"
 recipe = "install-package"
+category = "program"
 
 [files.args]
 kind = "system"
