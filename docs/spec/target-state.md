@@ -1051,6 +1051,9 @@ chive status [--backed-up | --needs-backup | --not-needed | --missing]
 
 Lists entries: state, who decided, category, path — with the recipe call under
 each backed-up file, and whether `clean` may remove a file that is not needed.
+Neighbouring files that one mark of the owner's decided are listed together,
+and what stands under them is said once under the last, after a line that
+counts them. Files that only read alike are not joined (D44).
 `--missing` lists the backed-up files that are not on this machine.
 
 ```

@@ -16,6 +16,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D13 | Project license | **ruled 10-06: MIT** | Was open; `Cargo.toml` said MIT while `README.md` and `docs/SUMMARY.md` said all-rights-reserved and no LICENSE file existed. MIT wins because it is the only value a machine reads. LICENSE file added. |
 | D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
 | D43 | A recipe for a folder: may one recipe stand for a tree, and what `{dest}` means then (#39) | **ruled by delegation 11-30** | Yes, and `{dest}` is still one file's place. The owner's instruction was to write the answer; none was named. See "Decided 11-30" below; the owner's to reverse. |
+| D44 | Grouped rendering: rows that belong to one another, said as one group (#41) | **ruled by delegation 11-30** | `status` lists neighbouring files that one mark of the owner's decided as one group, and says once what stands under them. Rows that only read alike are not joined. The owner's instruction named the aim and that boundary and asked for the smallest honest version; the shape is the agent's. See "Decided 11-30" below; the owner's to reverse. |
 
 ## Ruled decisions
 
@@ -462,7 +463,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #41's grouped rendering, #42, #44, #61. #39's folder recipes were on this list until D43.
+- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, and #41's grouped rendering until D44.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -522,3 +523,35 @@ agent that did the work, on that instruction, and the owner's to reverse.
   - A tree command written with `{dest}` — `git clone <url> '{dest}'` — runs once for each file, aimed at that file's path. chive cannot tell it from a per-file command. `mark` says how often the recipe will run, and the plan shows every command before any runs.
   - A path that is not on this machine is one file's unless the catalog owes files below it: the files of a folder are known only from a scan. So a folder's recipe cannot plan a folder no machine has scanned (#45 stays per file), and a mark made on an absent path goes from "this path" to "every file in it" when a folder turns up there.
 - **Not built**: a token for the folder itself, which would let one library recipe be written for folders (`{dest}` would keep its meaning; the entry would need the field above). `restore <folder>` and `--exclude <folder>`: both still name files. Globs.
+
+### D44 — `status` lists the files of one mark as one group (ruled by delegation 11-30; #41's grouped rendering)
+
+The owner's instruction on 11-30 was that rows that belong to one another
+should be rendered as one group rather than twice, in the smallest honest
+version, and then that two rows that look alike but belong to different groups
+must not be joined. No shape was named, so this is **ruled by delegation** like
+D43, and the owner's to reverse.
+
+**What makes two rows a group.** Two rows of `status` are one group when all of
+these hold: one mark of the owner's decided both files; the rows stand next to
+one another; the same lines stand under both. If any one of them fails, each
+row keeps its own lines.
+
+- **Found**: `status` printed what it says under a row — the recipe call, that a link points at nothing, that `clean` may remove the file, that the file is not on this machine — again under every row. Since D43 one mark on a folder gives every file in it the same call, so a folder of a thousand files printed one call a thousand times.
+- **Ruling**: the paragraph above, which `two_rows_are_one_group_exactly_when_the_register_says` reads out of this file and holds to the binary: it names the same conditions, in a home where they all hold the rows are one group, and for each condition there is a home where it alone fails and they are not. A group's rows come first, one for each file as before; then a line that counts them, `the 3 files above:`; then the lines, once.
+  - **Reading alike is not belonging.** Two files the owner told the same thing one at a time are two marks, and each keeps its own lines. So do two folders told the same thing: two groups, never one. The first build of this joined any neighbours with the same lines beneath; that was the over-reach the owner's second sentence names.
+  - **What chive, a rule or a declaration decided is never grouped.** The catalog records no one thing such rows hang from — only that they came out the same — so they print as they did before this ruling.
+  - **A row outside a group prints as it did**, and so does a row with nothing under it.
+  - **Every file keeps its row, in the catalog's order.** Nothing is folded away, so `status | grep <path>` finds what it found.
+  - **The counting line is not decoration.** Without it a line under several rows reads as the last row's alone.
+  - **A file that is not here leaves the group**, because "not on this machine" is said of it and not of its neighbours. A file with a deeper mark of its own was never in it (D35).
+- **Why not a heading for the folder** (the hierarchy D17 and D35 name): a heading above indented rows changes every line `status` prints. It can be built on top of this; it was not asked for by "smallest".
+- **Not built**:
+  - A group for the files of one `[[backup]]` row that names a folder — the parallel of a folder's mark. The catalog records the declaration and not the row, and `status` does not load the library; telling two rows apart needs one or the other.
+  - A group for the files one package owns. Their calls are equal, which is resemblance until something records the package as the thing they share.
+  - `holes`. It lists by size, so neighbours there are not relatives, and its table of recipes already counts each reason once.
+  - Files of one mark that are not next to one another. Bringing them together means reordering the list.
+  - `restore`'s plan, which already lists the files of one command under it.
+- **What it costs**: the lines of a group stand under its last row, so in a long group they are far from the first. A script that read the line under a row as that row's has to read the counting line too.
+- **Reversing it**: `SaidBeneath` and the grouping in `cmd_status` in `src/cli.rs`, `tests/status_lists_the_files_of_one_mark_as_one_group_tests.rs`, and the sentence about groups under `chive status` in `target-state.md`.
+- **Not read**: `why.md`, and `target-state.md` beyond the `chive status` paragraph — the instruction was to read this register's entries for #41 and the rendering code only. Nothing was added to `why.md`; the reasons are here.

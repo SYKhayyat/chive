@@ -12,7 +12,7 @@ use crate::config::{Config, Overwrite};
 use crate::error::{Error, Result};
 use crate::library::{self, Library, Os, call_mismatch, os_matches};
 use crate::mark::{Mark, MarkKind};
-use crate::model::{DecidedBy, Decision, RecipeCall, State};
+use crate::model::{DecidedBy, Decision, FileEntry, RecipeCall, State};
 use crate::restore::{self, Fate, Outcome, Plan};
 use crate::store::Store;
 
@@ -446,37 +446,96 @@ fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
 
 fn cmd_status(app: &App, filter: Option<State>, only_missing: bool) -> Result<i32> {
     let catalog = app.load_catalog()?;
-    for entry in catalog.files() {
-        if filter.is_some_and(|f| entry.state() != f) || (only_missing && entry.seen.present) {
-            continue;
+    let governing = catalog.marks().governing();
+    let owners_mark = |e: &FileEntry| {
+        (e.decided_by == DecidedBy::Owner)
+            .then(|| governing.of(&e.path))
+            .flatten()
+            .map(|mark| mark.seq)
+    };
+    let listed: Vec<(&FileEntry, Option<u64>)> = catalog
+        .files()
+        .iter()
+        .filter(|e| filter.is_none_or(|f| e.state() == f) && !(only_missing && e.seen.present))
+        .map(|e| (e, owners_mark(e)))
+        .collect();
+    // Rows that only read alike are not a group: nothing in the catalog says
+    // they were decided together, so only one mark of the owner's joins rows.
+    let one_group = |(a, mark_a): &(&FileEntry, Option<u64>),
+                     (b, mark_b): &(&FileEntry, Option<u64>)| {
+        mark_a.is_some() && mark_a == mark_b && SaidBeneath::of(a) == SaidBeneath::of(b)
+    };
+    for group in listed.chunk_by(one_group) {
+        for (entry, _) in group {
+            println!(
+                "{:<13}{:<12}{:<9}{}",
+                entry.state().as_str(),
+                entry.decided_by.as_str(),
+                entry.category.map_or("-", |c| c.as_str()),
+                entry.path
+            );
         }
-        println!(
-            "{:<13}{:<12}{:<9}{}",
-            entry.state().as_str(),
-            entry.decided_by.as_str(),
-            entry.category.map_or("-", |c| c.as_str()),
-            entry.path
-        );
-        if let Some(call) = entry.recipe() {
-            println!("    {call}");
+        let lines = SaidBeneath::of(group[0].0).lines(group.len());
+        // Without this a line under several rows reads as the last row's alone.
+        if group.len() > 1 && !lines.is_empty() {
+            println!("    the {} files above:", thousands(group.len()));
         }
-        if let Decision::NotNeeded {
-            removable,
-            dead_link_to,
-        } = &entry.decision
-        {
-            if let Some(target) = dead_link_to {
-                println!("    a link to {target}, which is not there");
-            }
-            if *removable {
-                println!("    `chive clean` may remove it");
-            }
-        }
-        if !entry.seen.present {
-            println!("    not on this machine");
+        for line in lines {
+            println!("    {line}");
         }
     }
     Ok(0)
+}
+
+/// What `status` says under a file's row. For a group it is said once, under
+/// the last row, so a row it differs for cannot be in the group.
+#[derive(PartialEq)]
+struct SaidBeneath<'a> {
+    recipe: Option<&'a RecipeCall>,
+    dead_link_to: Option<&'a str>,
+    removable: bool,
+    present: bool,
+}
+
+impl<'a> SaidBeneath<'a> {
+    fn of(entry: &'a FileEntry) -> Self {
+        let (removable, dead_link_to) = match &entry.decision {
+            Decision::NotNeeded {
+                removable,
+                dead_link_to,
+            } => (*removable, dead_link_to.as_deref()),
+            _ => (false, None),
+        };
+        SaidBeneath {
+            recipe: entry.recipe(),
+            dead_link_to,
+            removable,
+            present: entry.seen.present,
+        }
+    }
+
+    fn lines(&self, files: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(call) = self.recipe {
+            lines.push(call.to_string());
+        }
+        if let Some(target) = self.dead_link_to {
+            lines.push(format!(
+                "{} to {target}, which is not there",
+                plural(files, "a link", "links")
+            ));
+        }
+        if self.removable {
+            lines.push(format!(
+                "`chive clean` may remove {}",
+                plural(files, "it", "them")
+            ));
+        }
+        if !self.present {
+            lines.push("not on this machine".to_string());
+        }
+        lines
+    }
 }
 
 fn cmd_holes(app: &App, limit: usize) -> Result<i32> {

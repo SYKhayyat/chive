@@ -27,6 +27,7 @@ mod path_containment_tests;
 mod reading_and_writing_the_catalog_costs_what_the_register_says_tests;
 mod restore_plans_first_then_applies_tests;
 mod restore_replaces_what_is_in_the_way_or_puts_it_back_tests;
+mod status_lists_the_files_of_one_mark_as_one_group_tests;
 mod the_owners_mark_moves_a_file_between_the_three_states_tests;
 mod the_owners_rules_decide_before_any_recipe_tests;
 
@@ -50,6 +51,7 @@ const DECLARED: &[&str] = &[
     "reading_and_writing_the_catalog_costs_what_the_register_says_tests",
     "restore_plans_first_then_applies_tests",
     "restore_replaces_what_is_in_the_way_or_puts_it_back_tests",
+    "status_lists_the_files_of_one_mark_as_one_group_tests",
     "the_owners_mark_moves_a_file_between_the_three_states_tests",
     "the_owners_rules_decide_before_any_recipe_tests",
 ];
