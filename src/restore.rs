@@ -121,10 +121,31 @@ impl Plan {
     }
 }
 
-/// Whether something occupies `p`. An lstat, not `exists()`: a dangling link is
-/// a real occupant, and writing over it clobbers what it is about to name.
+/// What is at a file's place on the machine that restores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Occupant {
+    Nothing,
+    /// Never the file: the catalog holds no directory.
+    Directory,
+    /// A file or a link, which is the file whatever is in it and wherever it
+    /// leads. The catalog records nothing to hold it against.
+    TheFile,
+}
+
+/// An lstat, not a stat: a dangling link is a real occupant, and writing over
+/// it clobbers what it is about to name. A link to a directory is a link.
+pub fn occupant(p: &Path) -> Occupant {
+    match std::fs::symlink_metadata(p) {
+        Err(_) => Occupant::Nothing,
+        Ok(found) if found.is_dir() => Occupant::Directory,
+        Ok(_) => Occupant::TheFile,
+    }
+}
+
+/// Whether anything at all occupies `p`, where the question is whether the
+/// path is free rather than whether a file is there.
 pub fn present(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok()
+    occupant(p) != Occupant::Nothing
 }
 
 /// Where a file in the way is copied before it is replaced.
@@ -289,8 +310,8 @@ pub fn plan(
             continue;
         }
 
-        let was_present = present(&dest);
-        if was_present && overwrite == Overwrite::Refuse {
+        let at_place = occupant(&dest);
+        if at_place == Occupant::TheFile && overwrite == Overwrite::Refuse {
             item(Fate::AlreadyHere);
             continue;
         }
@@ -327,7 +348,7 @@ pub fn plan(
             )));
             continue;
         }
-        let aside = match in_the_way(&dest, root, overwrite, resolved.writes_dest, was_present) {
+        let aside = match in_the_way(&dest, root, overwrite, resolved.writes_dest, at_place) {
             Ok(aside) => aside,
             Err(why) => {
                 item(Fate::Refused(why));
@@ -348,7 +369,8 @@ pub fn plan(
             via: resolved.via,
             steps: indices,
             writes_dest: resolved.writes_dest,
-            left_in_place: was_present && !aside.as_ref().is_some_and(Aside::moves),
+            left_in_place: at_place != Occupant::Nothing
+                && !aside.as_ref().is_some_and(Aside::moves),
             aside,
             shell_text: resolved.shell_text,
         });
@@ -366,16 +388,21 @@ pub fn plan(
 /// there is moved, never written over or through, so nothing a failed recipe
 /// did is in the way of putting it back. A recipe that does not write the file
 /// — a package manager — is left to replace its own files.
+///
+/// A directory is moved whole or not at all. Deleting one, or leaving it for a
+/// command to write into, would take or change everything under it.
 fn in_the_way(
     dest: &Path,
     root: &Path,
     overwrite: Overwrite,
     writes_dest: bool,
-    was_present: bool,
+    at_place: Occupant,
 ) -> Result<Option<Aside>, String> {
-    if !was_present {
-        return Ok(None);
-    }
+    let directory = match at_place {
+        Occupant::Nothing => return Ok(None),
+        Occupant::Directory => true,
+        Occupant::TheFile => false,
+    };
     let free = |path: PathBuf, what: &str| {
         if present(&path) {
             return Err(format!(
@@ -386,34 +413,29 @@ fn in_the_way(
         }
         Ok(path)
     };
-    // A directory is never moved aside: whatever a recipe wants to put at this
-    // path, taking the directory with it would take everything under it, and no
-    // restore should be able to do that on its own.
-    let metadata = std::fs::symlink_metadata(dest).ok();
-    let is_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
-    let is_link = metadata
-        .as_ref()
-        .is_some_and(|m| m.file_type().is_symlink());
-    if is_dir && overwrite == Overwrite::Overwrite {
-        return Err(format!(
-            "{} is a directory, and chive does not move directories aside. Move it out of the \
-             way, then restore again",
-            dest.display()
-        ));
-    }
+    let kept = || {
+        free(backup_path(dest), "a backup from an earlier restore")
+            .map(|aside| Some(Aside::Kept(aside)))
+    };
+    let is_link = std::fs::symlink_metadata(dest).is_ok_and(|m| m.file_type().is_symlink());
     match (overwrite, writes_dest) {
+        (Overwrite::Refuse, _) if directory => Err(format!(
+            "{} is a directory, and a directory is not the file. policy.restore.overwrite = \
+             \"refuse\" leaves it where it is: move it out of the way, or set \"backup\" to have \
+             it moved aside, then restore again",
+            dest.display()
+        )),
         (Overwrite::Refuse, _) => Ok(None),
-        (Overwrite::Backup, true) => Ok(Some(Aside::Kept(free(
-            backup_path(dest),
-            "a backup from an earlier restore",
-        )?))),
+        (Overwrite::Overwrite, _) if directory => Err(format!(
+            "{} is a directory, and chive does not delete directories. Move it out of the way, \
+             or set policy.restore.overwrite = \"backup\" to have it moved aside",
+            dest.display()
+        )),
+        (Overwrite::Backup, true) => kept(),
         // A link in the way is moved as the link it is. Copying it would follow
         // it, so the backup would hold the target's text, and a package manager
         // would write through the link into a file the owner made themselves.
-        (Overwrite::Backup, false) if is_link => Ok(Some(Aside::Kept(free(
-            backup_path(dest),
-            "a backup from an earlier restore",
-        )?))),
+        (Overwrite::Backup, false) if is_link || directory => kept(),
         (Overwrite::Backup, false) => {
             leads_outside(dest, root)?;
             Ok(Some(Aside::Copied(free(
@@ -421,20 +443,10 @@ fn in_the_way(
                 "a backup from an earlier restore",
             )?)))
         }
-        (Overwrite::Overwrite, true) => {
-            let is_dir = std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir());
-            if is_dir {
-                return Err(format!(
-                    "{} is a directory, and chive does not delete directories. Move it out of \
-                     the way, or set policy.restore.overwrite = \"backup\" to have it moved aside",
-                    dest.display()
-                ));
-            }
-            Ok(Some(Aside::Dropped(free(
-                replaced_path(dest),
-                "what an interrupted restore set aside",
-            )?)))
-        }
+        (Overwrite::Overwrite, true) => Ok(Some(Aside::Dropped(free(
+            replaced_path(dest),
+            "what an interrupted restore set aside",
+        )?))),
         (Overwrite::Overwrite, false) => {
             leads_outside(dest, root)?;
             Ok(None)
@@ -475,8 +487,8 @@ pub enum Outcome {
 /// Run the plan. Every step is attempted unless everything it was for has
 /// already failed or already appeared; one failure never stops the rest.
 ///
-/// A file counts as restored only if something is at its place afterwards: a
-/// command that exits 0 having produced nothing is a failure.
+/// A file counts as restored only if it is at its place afterwards: a command
+/// that exits 0 having produced nothing there, or a directory, is a failure.
 pub fn apply(
     plan: &Plan,
     runner: &dyn Runner,
@@ -537,7 +549,7 @@ pub fn apply(
                         left_in_place: false,
                         ..
                     }
-                ) && present(&item.dest)
+                ) && occupant(&item.dest) == Occupant::TheFile
             });
         if nothing_left {
             continue;
@@ -566,11 +578,18 @@ pub fn apply(
                     let problem = match failed.remove(&i) {
                         Some(why) => Some(why),
                         None if item.package => return (item.path.clone(), Outcome::Installed),
-                        None if present(&item.dest) => None,
-                        None => Some(format!(
-                            "the commands succeeded, but nothing is at {}",
-                            item.dest.display()
-                        )),
+                        None => match occupant(&item.dest) {
+                            Occupant::TheFile => None,
+                            Occupant::Nothing => Some(format!(
+                                "the commands succeeded, but nothing is at {}",
+                                item.dest.display()
+                            )),
+                            Occupant::Directory => Some(format!(
+                                "the commands succeeded, but a directory is at {}, and a \
+                                 directory is not the file",
+                                item.dest.display()
+                            )),
+                        },
                     };
                     match problem {
                         Some(why) => Outcome::Failed(match aside {
@@ -1074,6 +1093,80 @@ steps = [
         assert!(
             matches!(&outcomes[0].1, Outcome::Failed(why) if why.contains("nothing is at")),
             "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_nothing_and_a_directory_are_not_the_file() {
+        use std::os::unix::fs::symlink;
+        let m = fresh_machine();
+        let at = |name: &str| m.root.join(name);
+        std::fs::create_dir(at("directory")).unwrap();
+        std::fs::write(at("file"), "anything").unwrap();
+        std::fs::write(at("empty"), "").unwrap();
+        symlink("file", at("link-to-a-file")).unwrap();
+        symlink("directory", at("link-to-a-directory")).unwrap();
+        symlink("gone", at("link-to-nothing")).unwrap();
+
+        assert_eq!(occupant(&at("nothing")), Occupant::Nothing);
+        assert_eq!(occupant(&at("directory")), Occupant::Directory);
+        for the_file in [
+            "file",
+            "empty",
+            "link-to-a-file",
+            "link-to-a-directory",
+            "link-to-nothing",
+        ] {
+            assert_eq!(occupant(&at(the_file)), Occupant::TheFile, "{the_file}");
+        }
+    }
+
+    #[test]
+    fn a_step_for_a_file_still_missing_runs_when_only_a_directory_is_at_its_place() {
+        let m = fresh_machine();
+        let c = catalog(vec![tracked("dotfiles/a", "dotfiles", "a")]);
+        let p = plan_on(&c, &m.root, &ALL, Overwrite::Refuse);
+        let root = m.root.clone();
+        let mut mock = Mock::default();
+        mock.on_run(move |argv| {
+            if argv[1] == "clone" {
+                std::fs::create_dir_all(root.join("dotfiles/a")).unwrap();
+            }
+            None
+        });
+        let outcomes = run(&p, &mock);
+        assert_eq!(mock.recorded().len(), 2, "{:?}", mock.recorded());
+        assert!(
+            matches!(&outcomes[0].1, Outcome::Failed(why) if why.contains("a directory is at")),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn backup_moves_a_directory_aside_whole_for_a_recipe_that_does_not_write_the_file() {
+        let m = fresh_machine();
+        let dest = m.root.join("usr/bin/rg");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("precious"), "x").unwrap();
+        let c = catalog(vec![package("usr/bin/rg", "ripgrep")]);
+        let p = plan_on(&c, &m.root, &ALL, Overwrite::Backup);
+        assert!(
+            matches!(
+                &p.items[0].fate,
+                Fate::Run {
+                    aside: Some(Aside::Kept(_)),
+                    left_in_place: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            p.items[0].fate
+        );
+        assert_eq!(run(&p, &shell_writing(&dest, true))[0].1, Outcome::Restored);
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&dest).join("precious")).unwrap(),
+            "x"
         );
     }
 

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 mod a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests;
 mod a_declaration_outranks_what_chive_guesses_tests;
 mod a_file_in_the_way_is_replaced_as_the_policy_says_tests;
+mod a_file_is_absent_when_nothing_or_a_directory_is_at_its_place_tests;
 mod a_home_directory_scan_finds_real_recipes_tests;
 mod a_mark_on_a_folder_speaks_for_everything_in_it_tests;
 mod a_recipe_resolves_on_the_machine_that_restores_tests;
@@ -35,6 +36,7 @@ const DECLARED: &[&str] = &[
     "a_catalog_moves_with_its_owner_and_is_never_replaced_unasked_tests",
     "a_declaration_outranks_what_chive_guesses_tests",
     "a_file_in_the_way_is_replaced_as_the_policy_says_tests",
+    "a_file_is_absent_when_nothing_or_a_directory_is_at_its_place_tests",
     "a_home_directory_scan_finds_real_recipes_tests",
     "a_mark_on_a_folder_speaks_for_everything_in_it_tests",
     "a_recipe_resolves_on_the_machine_that_restores_tests",

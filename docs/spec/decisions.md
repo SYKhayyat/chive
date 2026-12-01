@@ -8,7 +8,7 @@ Every open question lives here with a status. Do not answer an open question in 
 |----|----------|--------|-------|
 | D1 | Implementation language — Rust or Common Lisp | **open** | Rust is the reality on disk (7k lines, `Cargo.toml`, musl-static integration targets), so this is a register question rather than a build question. Recorded against #8. CL's REPL advantage is real but is the only thing CL still buys; the code has no use for it. |
 | D2 | Restore manager: call restore periodically or when N files go missing | **open** | Non-goal for MVP. The catalog data model does not preclude a manager later. |
-| D3 | What counts as "absent" on a target machine | **open** | Unchanged by D5/D26: `restore` still acts on named files or on everything backed up, and a file already at its place is left alone under D15/D24 whatever its contents. What 11-28 settled is the neighbouring question — a recipe that cannot be *resolved* on the target is refused in the plan (D5) — not what "absent" means. |
+| D3 | What counts as "absent" on a target machine | **ruled by delegation 12-01** | Nothing at the file's place, or a directory there. Anything else at the place is the file, and chive does not look inside it. The owner's instruction was to pick the open decision the code depends on most and settle it; no answer was named. See "Decided 12-01" below. |
 | D4 | Where the off-box catalog lives | **open** | MVP: user brings their own git/storage. chive produces the TOML. D29 rules where a *declaration* may live (a path or a git URL); it says nothing about the catalog, and `restore --from` takes a file path only so as not to answer this. |
 | D5 | Cross-platform recipes: per-OS variants or one portable form | **ruled 11-28** | Variants live on the recipe and resolve at run time. See D5 below. |
 | D7 | Category taxonomy: extension lists vs MIME-type detection | **open** | MVP: extension lists. MIME can be added without changing the catalog format. |
@@ -350,7 +350,7 @@ Every open question lives here with a status. Do not answer an open question in 
   - A path the owner names that the archive cannot rebuild (a hole, a `not-needed` file, a path that is not in it) is refused by name rather than silently skipped.
   - Exit 0 when everything selected is restored or already there; 1 when a command failed; 3 when nothing failed but something was refused. `--dry-run` exits 3 when the plan refuses anything, so a script can ask "can this archive be rebuilt here?".
 - **Removed**: `chive plan restore` (it is `restore --dry-run`) and `restore --all` (it is `restore` with no paths). `CHIVE_DRY_RUN` is gone too: it faked results rather than skipping actions, so a "dry-run" scan recorded a different machine from a real one (#57).
-- **Not answered here**: D3. A file already at its place is left alone whatever its contents, as before.
+- **Not answered here**: D3. A file already at its place is left alone whatever its contents, as before. (D3 was ruled on 12-01, below.)
 
 
 ## Decided 11-29, under the owner's instruction to decide
@@ -414,7 +414,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Found**: delete a tracked file, scan, and `restore` said "not in this archive". The case chive exists for — a file lost by accident — worked only if the owner never scanned again.
 - **Ruling**: a `backed-up` entry whose file is gone is kept, `present = false`, and the scan says how many there are. Evidence that survives the file decides whether it is still owed: a package manager's records, a pushed branch. Where the recipe that claimed it cannot be asked any more — a link, a repository deleted whole — what it said last time stands. An entry whose evidence now says no (the file was removed from the repository) is dropped. `chive scan --forget-missing` drops them all; `chive status --missing` lists them.
-- **Not answered**: D2 (a manager that restores by itself) and D3 (what "absent" means beyond "nothing is at the path").
+- **Not answered**: D2 (a manager that restores by itself) and D3 (what "absent" means beyond "nothing is at the path"). (D3 was ruled on 12-01, below.)
 
 ### D39 — A restore replaces what it said it would, and puts back what it could not (ruled by delegation 11-29)
 
@@ -463,7 +463,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D3, D4, D7, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, and #41's grouped rendering until D44.
+- D1, D2, D4, D7, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, and D3 until it was ruled on 12-01.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -555,3 +555,76 @@ row keeps its own lines.
 - **What it costs**: the lines of a group stand under its last row, so in a long group they are far from the first. A script that read the line under a row as that row's has to read the counting line too.
 - **Reversing it**: `SaidBeneath` and the grouping in `cmd_status` in `src/cli.rs`, `tests/status_lists_the_files_of_one_mark_as_one_group_tests.rs`, and the sentence about groups under `chive status` in `target-state.md`.
 - **Not read**: `why.md`, and `target-state.md` beyond the `chive status` paragraph — the instruction was to read this register's entries for #41 and the rendering code only. Nothing was added to `why.md`; the reasons are here.
+
+## Decided 12-01, under the owner's instruction to pick one and settle it
+
+Six decisions were still on the open list: D1, D2, D3, D4, D7 and D12. On 12-01
+the owner's instruction was: *"Pick the one of those whose answer the code most
+depends on, settle it the way #39 was settled: the ruling written into
+decisions.md in the project own voice, then the code made to agree, then a test
+that pins the ruling to the code."* No answer was named. D3 is therefore
+**ruled by delegation**, like D32–D44: made by the agent that did the work, on
+that instruction, and the owner's to reverse.
+
+**Why D3.** The table at the top says of each of the other five that no code
+waits for it: Rust is what is on disk (D1); a restore manager is a non-goal and
+the catalog does not preclude one (D2); the owner brings their own storage
+(D4); extension lists are built, and MIME can be added without changing the
+catalog (D7); the GUI is phase 2 (D12). D3 is the one question the program
+asks while it runs. Every `restore` asks it of every file, in three places, and
+D31 and D38 each wrote "not answered" beside it.
+
+### D3 — A file is absent when nothing that could be the file is at its place (ruled by delegation 12-01)
+
+**The ruling.** A file the archive owes is absent from the machine that
+restores when nothing is at its place, or a directory is. Anything else there
+is the file, and chive does not look inside it.
+
+| What is at the file's place | The file is | `restore` under `refuse` | A recipe that leaves it there has |
+|---|---|---|---|
+| nothing | absent | rebuilds it | failed |
+| a directory | absent | refuses it by name | failed |
+| a file, whatever is in it | here | leaves it alone | restored |
+| an empty file | here | leaves it alone | restored |
+| a link that leads to a file | here | leaves it alone | restored |
+| a link that leads to a directory | here | leaves it alone | restored |
+| a link that leads nowhere | here | leaves it alone | restored |
+
+`a_file_is_here_or_absent_exactly_as_the_register_says` reads this table out of
+this file and holds every row to the binary twice: it leaves that thing at a
+file's place and restores under `refuse`, and it restores with a recipe that
+leaves that thing there. A row the test has no shell text for fails it, and so
+does a row it has that the table lacks.
+
+That test follows this table, so it would follow a reversal written here and
+built. `only_nothing_and_a_directory_make_a_file_absent`, beside it, does not
+read this file: it holds the binary to the same seven verdicts as they are
+written in the test, and `only_nothing_and_a_directory_are_not_the_file` holds
+`occupant` to them in `src/restore.rs`. Reversing this ruling means changing
+those two as well, by hand, and saying so.
+
+- **Found**, on the real binary: `restore` already had one answer — "is anything at the path", an lstat — and asked it in the plan, before a step that is only for a file still missing, and after the commands had run. It was the right answer for everything but a directory:
+  - A directory where a backed-up file belongs was listed under "Already here, left alone" by the default policy, `refuse`, and the restore exited 0. The other two policies already knew it was not the file: `backup` moved it aside whole, and `overwrite` refused it by name.
+  - A recipe that left a directory at the file's place — `mkdir '{dest}'`, or D43's tree command aimed at one file, `git clone <url> '{dest}'` — was reported `restored`, exit 0.
+  - A clone that left a directory at a file's place made the checkout after it, which is only for a file still missing, not run.
+  - Under `backup`, a directory in the way of a file a package owns was copied as a file is. The copy failed, so the install never ran for it, and the failure said a copy of what was there had been kept when none had.
+- **The question**: the archive owes a file, and on the machine that restores something is at its path. Is the file there?
+- **Ruling**: the paragraph and the table above.
+  - **Nothing is compared.** Not the contents, not the size, not the date. The catalog holds a recipe for a file, with a size and a date, and no hash (D26). Nothing pins a version, so what a recipe rebuilds may honestly differ from what was scanned. And a file that differs is as likely the owner's newer work as damage, which a restore does not clobber (D15).
+  - **A directory is the one thing chive can know is not the file.** The catalog never holds a directory (D43): every entry is a file or a link. No record of what the file was is needed to say so.
+  - **A link is the file, wherever it leads.** The question is asked of the path and never of what a link points at. A link to nothing is there, and writing over it would clobber what it is about to name. A link to a directory is a link.
+  - **Absent does not mean "rebuild it".** Where nothing is, the file is rebuilt. A directory is absent *and in the way*, and what happens to something in the way is D24's: `refuse` refuses the entry by name and exits 3, and no longer says "already here"; `backup` moves the directory aside whole, whatever the recipe; `overwrite` refuses it as before, because a directory is never deleted.
+  - **One question, asked one way.** The plan, the step that is only for a file still missing, and the check after the commands all ask it of `occupant` in `src/restore.rs`. A recipe has restored a file exactly when this table says the file is here.
+  - **A package is absent when this machine's own manager does not list it** (D42). Unchanged, and said here because it is the same question about the other thing an archive holds.
+- **Why not "anything at the path"**, which is what was built: it told the owner a file was here on a machine where it was not, and exited 0 on a tree that did not match the archive.
+- **Why not call an empty file absent**: a download that died leaves one, and so does the owner — `.hushlogin`, `.keep`, a lock file. chive cannot tell the two apart, and rebuilding over the second is the clobbering D15 forbids.
+- **What it costs**:
+  - A restore that met a directory in a file's place exited 0 and now exits 3, with the entry under "Refused". A script that took 0 for "this machine matches" was being told something untrue.
+  - A file that a failed recipe left half-written is here on the next restore under `refuse`. chive names the failure when it happens and leaves what the recipe wrote, which is not chive's to delete; the owner removes it, or restores under `backup`.
+  - The wrong kind of thing is here: a file where the archive owes a link, a link where it owes a file. The catalog records how a file is rebuilt, not what kind of thing comes out.
+- **Not built**:
+  - A check the owner asks for by name — is what is here what was scanned — which D2's restore manager would need. The catalog would have to record a hash first.
+  - A way to rebuild one named file that is here without changing the policy for every file.
+  - **The machine that scans is not touched.** There a folder that turns up where a file was is a folder (D43): the files in it are cataloged, a mark on the path now speaks for them, and the entry for the file that was there goes without being listed as missing. That is the same reading of the disk — the file is not there — but nothing says so, and whether a scan should name it is not ruled here.
+- **Reversing it**: `Occupant` and `occupant` in `src/restore.rs`, which stand where `present` stood in the plan and in `apply`; the directory arms of `in_the_way`; `tests/a_file_is_absent_when_nothing_or_a_directory_is_at_its_place_tests.rs` and the unit test named above, which state the ruling themselves; this table; and the Non-goals line in `target-state.md`.
+- **Not read**: `target-state.md` and `why.md`. The instruction was to read the open list and the code it names. Three lines elsewhere called D3 open and were corrected by their own words, without reading around them: the Non-goals line in `target-state.md`, one clause in `why.md`, and the item in `PLAN.md`. Neither document says anything else about this ruling; the reasons are here.

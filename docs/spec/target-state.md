@@ -1235,7 +1235,7 @@ asks before going on, unless `--yes` (D40).
 - Block/FS forensics (inode or MFT parsing) for unlinked data.
 - Cloud sync of the catalog itself (user brings their own version control or storage).
 - The restore manager (periodic/triggered restore when files go missing). This is open question D2, deliberately not part of the MVP.
-- Deciding what "absent" means beyond "nothing is at the path" (D3, open).
+- Comparing what is at a file's place with what the archive describes. Whatever is there is the file, unless it is a directory (D3, ruled 12-01).
 - Pinning a version. A restore installs a package as its repository has it
   now, and checks out a branch as it is now — not as either was when scanned.
 - Uninstalling. The archive lists what the owner installed; a restore installs

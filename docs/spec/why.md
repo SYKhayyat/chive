@@ -917,7 +917,8 @@ guess.
 
 Byte recovery and inode forensics are a different product (D0). The restore
 manager (D2) is kept out so the core loop is proven first. What "absent" means
-beyond "nothing is at the path" is D3 and still open: a restore leaves alone
+beyond "nothing is at the path" was D3, ruled 12-01 (a directory there is not
+the file either): a restore leaves alone
 anything already at its place, whatever its contents, exactly as it did before
 there was a plan to show it in.
 
