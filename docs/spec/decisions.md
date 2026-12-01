@@ -11,7 +11,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D3 | What counts as "absent" on a target machine | **ruled by delegation 12-01** | Nothing at the file's place, or a directory there. Anything else at the place is the file, and chive does not look inside it. The owner's instruction was to pick the open decision the code depends on most and settle it; no answer was named. See "Decided 12-01" below. |
 | D4 | Where the off-box catalog lives | **open** | MVP: user brings their own git/storage. chive produces the TOML. D29 rules where a *declaration* may live (a path or a git URL); it says nothing about the catalog, and `restore --from` takes a file path only so as not to answer this. |
 | D5 | Cross-platform recipes: per-OS variants or one portable form | **ruled 11-28** | Variants live on the recipe and resolve at run time. See D5 below. |
-| D7 | Category taxonomy: extension lists vs MIME-type detection | **open** | MVP: extension lists. MIME can be added without changing the catalog format. |
+| D7 | Category taxonomy: extension lists vs MIME-type detection | **ruled by delegation 12-01** | The name. A file's category is read from its name, and chive does not open a file to say what it is. Where the name says nothing, the recipe that backs the file up may say. The owner's instruction was to settle the next open decision the code depends on most; no answer was named. See "Decided 12-01, the next one" below. |
 | D12 | GUI framework: Tauri vs egui/iced | **open** | MVP: CLI only. GUI is phase 2. |
 | D13 | Project license | **ruled 10-06: MIT** | Was open; `Cargo.toml` said MIT while `README.md` and `docs/SUMMARY.md` said all-rights-reserved and no LICENSE file existed. MIT wins because it is the only value a machine reads. LICENSE file added. |
 | D32–D42 | What an audit of the 11-28 rewrite found | **ruled by delegation 11-29** | The owner's instruction was "fix every finding thoroughly, at its root. make your own decisions." See "Decided 11-29" below; each is the owner's to reverse. |
@@ -463,7 +463,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D4, D7, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, and D3 until it was ruled on 12-01.
+- D1, D2, D4, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, and D3 and D7 until they were ruled on 12-01.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -628,3 +628,74 @@ those two as well, by hand, and saying so.
   - **The machine that scans is not touched.** There a folder that turns up where a file was is a folder (D43): the files in it are cataloged, a mark on the path now speaks for them, and the entry for the file that was there goes without being listed as missing. That is the same reading of the disk — the file is not there — but nothing says so, and whether a scan should name it is not ruled here.
 - **Reversing it**: `Occupant` and `occupant` in `src/restore.rs`, which stand where `present` stood in the plan and in `apply`; the directory arms of `in_the_way`; `tests/a_file_is_absent_when_nothing_or_a_directory_is_at_its_place_tests.rs` and the unit test named above, which state the ruling themselves; this table; and the Non-goals line in `target-state.md`.
 - **Not read**: `target-state.md` and `why.md`. The instruction was to read the open list and the code it names. Three lines elsewhere called D3 open and were corrected by their own words, without reading around them: the Non-goals line in `target-state.md`, one clause in `why.md`, and the item in `PLAN.md`. Neither document says anything else about this ruling; the reasons are here.
+
+## Decided 12-01, the next one, under the same instruction
+
+Five decisions were on the open list after D3: D1, D2, D4, D7 and D12. The
+owner's instruction, later on 12-01, was: *"Settle the next open decision from
+the list at the end of docs/spec/decisions.md - D1, D2, D3, D4, D7 or D12,
+whichever the code most depends on now."* D3 was already ruled. No answer was
+named. D7 is therefore **ruled by delegation**, like D3 and D32–D44: made by
+the agent that did the work, on that instruction, and the owner's to reverse.
+
+**Why D7.** It was the only open decision a source file named:
+`src/model/category.rs` pointed at it to say the list of categories could grow.
+And it is the only one of the five the program answers while it runs — every
+scan, of every file. A ruling on D1 changes no line, because Rust is what is on
+disk. D2 and D12 are about things that are not built. D4 has code built so as
+not to answer it: `restore --from` takes a file path and nothing else.
+
+### D7 — What a file is, is read from its name (ruled by delegation 12-01)
+
+**The ruling.** A file's category is read from its name. chive does not open a
+file to say what it is. Where the name says nothing, the recipe that backs the
+file up says, if its row in the library has a `category`, whoever chose the
+recipe. A file neither speaks for has no category.
+
+| The name | The recipe | The category |
+|---|---|---|
+| has an extension in the table (`scan.png`) | any, or none | the name's, whatever is in the file |
+| says nothing (`README`, `sh`, `.bashrc`, `notes.xyzzy`) | has a `category` (`install-package`) | the recipe's |
+| says nothing | has none, or the file is not backed up | none; `status` shows `-` |
+
+"The table" is the Categories table in `target-state.md`, which a test in
+`src/model/category.rs` already holds to the code in both directions (D8).
+
+A name speaks through its extension and through nothing else. The extension is
+what follows the last dot inside the name, and the dot a name begins with is
+part of the name. So `README`, `sh`, `.bashrc` and `.env` have no extension,
+and `.tmux.conf` has `conf`.
+
+- **Found**, on the real binary:
+  - Extension lists were what ran, and only they. A PDF named `scan.png` was an `image`. A PNG named `README` had no category.
+  - A path that is not on the machine got its category the same way: `chive mark Pictures/gone.nef backed-up …` recorded an `image` "for the one that restores", with no file to open.
+  - **One rule was built in one place and not its siblings.** `target-state.md` says a backed-up file whose extension says nothing takes its recipe's category. That held where chive guessed the recipe and where a declaration gave it. It did not hold where the owner gave it: `bin/tool`, marked `backed-up` with `install-package`, was shown `-`, and so was every file below a folder marked that way (D43). The same file, with the same recipe, was a `program` or nothing by who had chosen the recipe.
+  - A file that had gone missing (D38) kept whatever category the catalog last held, copied, and was not asked again.
+  - **A name with no dot in it was read as an extension.** `bin/sh`, `bin/go` and `bin/lua` were `code`, `bin/tar` was an `archive`, and a file called `raw` was an `image`. Because the name comes first, a `bin/lua` that a package owns was `code` and its recipe was never asked.
+  - **A name that begins with a dot was not read at all.** `.tmux.conf`, `.eslintrc.json` and `.gitlab-ci.yml` had no category, though each ends in an extension the table has. No document said so. The line that did it has been in `classify` since the scaffold of 09-05, and the only dot-file its tests named was `.bashrc`, which has no extension under either reading.
+  - `category.rs` said the category is stored as a string "so the taxonomy can grow without a schema change", and pointed here. That is not so: a catalog that names a category this chive does not have is refused whole, as a parse error.
+- **The question**: is a file what its name says, or what its first bytes say?
+- **Ruling**: the paragraph and the table above.
+  - **A category decides nothing.** No rule reads it, no recipe is chosen by it, and `restore` does not look at it. It is one word on a row of `status` and one line in the catalog. A wrong one costs a wrong word, so the question is only which source is honest and cheap.
+  - **The archive speaks of files that are not there.** A file a rescan keeps after it has gone missing (D38), a path the owner marks before it exists, and every file on the machine that restores have a name and nothing else. Reading bytes would leave the catalog holding two kinds of category: one read from the file where it happened to be there on the day of the scan, one read from the name where it was not.
+  - **The name is what the owner reads.** The category stands on the same row as the path, and the path is the key (D6). `image` beside `scan.png` can be checked by eye. `document` beside `scan.png` is a claim the owner would have to open the file to believe.
+  - **It is the same answer on every machine.** The lists are in the binary and written once more in `target-state.md`. There is no table of signatures that differs by machine or by version, and nothing to install.
+  - **A scan opens no file to classify it.** A file chive cannot read still has its category.
+  - **The recipe is the second voice, and it does not matter who chose it.** A file a package owns is a `program` because `install-package` says so, whether chive guessed that recipe, a declaration gave it, the owner marked the file, or the owner marked the folder it is in. The name still comes first: `etc/tool.conf` is `config` under the same recipe.
+  - **An extension is the only way a name speaks.** A name that is itself a word from the table is a file called that, not a file of that kind: a binary called `sh` is not shell source. The dot a dot-file begins with is how its name is spelled, so `.env` has no extension, and what follows a later dot is one like any other: `.tmux.conf` is `config`.
+  - **One place decides.** `Scanner::category_of` in `src/scan.rs` is asked for every entry a scan or a verb writes, a missing file's included, and `classify` in `src/model/category.rs` is the one reading of a name it asks.
+- **Why not read the bytes**, the other side of the question: for the reasons above, and because it buys a word nothing acts on at the price of opening every file on every scan.
+- **Why not read the bytes only where the name says nothing**: that is where it would help most — `README`, `bin/run` — and it is the same split. The file would have a category while it is there and lose the means to have one when it is not. For the files chive can explain, the recipe already answers.
+- **What it costs**:
+  - A name can lie, and chive believes it.
+  - A file whose name says nothing and that no recipe explains has no category: `README`, `Makefile`, a script with no extension, a dot-file with none (`.bashrc`, `.env`). `status` shows `-`.
+  - An extension the table does not have is no category until the table and the code both have it.
+  - Changed by this ruling: a file with a silent name that the owner backed up with `install-package`, by its own mark or its folder's, is now a `program`. A missing file's category is asked again on every scan, so one edited by hand in the catalog is put right, as it already was for a file that is there. A file whose whole name is a word from the table (`bin/sh`, `raw`) has lost the category it had, or has its recipe's. A dot-file with an extension (`.tmux.conf`) has gained one.
+- **Not built**:
+  - Any reading of a file's contents, and any dependency for it.
+  - A way for the owner to say what a file is, by mark or by an extension list in the config.
+  - **A catalog that names a tenth category.** A chive that does not know the word refuses the whole catalog. So adding a category is a change to the catalog format, and the comment that said otherwise now says this. Whether such a catalog should be read, with the word kept or dropped, is not ruled here.
+  - **The `extension` a rule sees is not touched.** The owner's rules (D21) are given an `extension` of their own, computed in `src/rules.rs` and not by `classify`, and it reads a name differently: `.bashrc` has the extension `bashrc`, `.env` has `env`, and `proj.d/README` has `d/readme`, because the last dot is looked for in the whole path. A rule decides a state, which a category never does, so that fact belongs to D21 and is not changed under this ruling. The two readings now disagree in the open.
+- **Reversing it**: `category_of` in `src/scan.rs`, which would need the scan root and the bytes; `classify` in `src/model/category.rs` and its two tests about names without an extension and dot-files; `tests/a_files_category_is_read_from_its_name_and_never_from_its_bytes_tests.rs`, which states the ruling itself and gives every file the real signature of another kind of file; the two sentences under the Categories table in `target-state.md`; the first two paragraphs of "Categories as extension lists" in `why.md`; this entry.
+- **Checked by building the reversal**: with a reader of signatures put first in `category_of`, `what_is_in_a_file_does_not_change_what_its_name_says` fails on its first row — `Pictures/scan.png`, with a PDF inside, comes out a `document` — and three more of that file's tests fail with it. With the reader put after the name, that test passes and `a_name_that_says_nothing_leaves_a_file_without_a_category_whatever_is_in_it` fails instead: `README`, with a PNG inside, comes out an `image`. Two more fail with it. No test that existed before this ruling failed either way.
+- **Not read**: `target-state.md` beyond its Categories section, and `why.md` beyond "Categories as extension lists". The instruction was to read this entry and the code it names; the code's own test reads that one section, and the why entry is its pair. `PLAN.md`'s line that lists D7 was struck by its own words.

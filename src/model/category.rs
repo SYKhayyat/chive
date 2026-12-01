@@ -2,13 +2,13 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// What a file *is*, decided from its extension.
+/// What a file *is*, as its name says it.
 ///
 /// A category is flavor only: it never implies restorability. An `.md` file
 /// with no recipe is a hole, not something chive can rebuild.
 ///
-/// Storage-wise the category is a string, so the taxonomy can grow without a
-/// schema change (see decision D7).
+/// Adding a variant changes the catalog format: a chive without it refuses,
+/// whole, a catalog that names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
@@ -92,16 +92,15 @@ const EXTENSIONS: &[(Category, &[&str])] = &[
 /// archive as a whole, whatever the last extension alone would say (D8).
 const TAR_COMPRESSIONS: &[&str] = &["gz", "xz", "bz2", "zst"];
 
-/// Classify a path by its (case-insensitive) extension. Returns `None` for
-/// dot-files, extensionless files, and unknown extensions.
+/// Classify a path by its (case-insensitive) extension. Returns `None` for a
+/// name with no extension and for an extension no category lists.
 pub fn classify(path: &str) -> Option<Category> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    if name.is_empty() || name.starts_with('.') {
-        return None;
-    }
-
     let lower = name.to_ascii_lowercase();
-    let syllables: Vec<&str> = lower.split('.').filter(|p| !p.is_empty()).collect();
+    // The dot a name begins with is part of the name: `.bashrc` and `sh` have
+    // no extension, `.tmux.conf` has `conf`.
+    let (_stem, extensions) = lower.trim_start_matches('.').split_once('.')?;
+    let syllables: Vec<&str> = extensions.split('.').filter(|p| !p.is_empty()).collect();
 
     match syllables.last().copied()? {
         ext if TAR_COMPRESSIONS.contains(&ext) && penultimate_is_tar(&syllables) => {
@@ -177,6 +176,25 @@ mod category_tests {
         assert_eq!(classify(".bashrc"), None);
         assert_eq!(classify("weird.xyzzy"), None);
         assert_eq!(classify("tmp/workfile~"), None);
+    }
+
+    #[test]
+    fn a_name_with_no_dot_inside_it_has_no_extension() {
+        for name in [
+            "bin/sh", "bin/go", "bin/lua", "bin/tar", "raw", "env", ".env", ".bashrc", ".tar",
+            "..png",
+        ] {
+            assert_eq!(classify(name), None, "for {name:?}");
+        }
+    }
+
+    #[test]
+    fn a_dot_file_is_classified_by_the_extension_after_its_name() {
+        is(".tmux.conf", Category::Config);
+        is(".eslintrc.json", Category::Config);
+        is("proj/.gitlab-ci.yml", Category::Config);
+        is(".emacs.el", Category::Code);
+        is(".backup.tar.zst", Category::Archive);
     }
 
     #[test]

@@ -814,8 +814,18 @@ Each file is classified into one category by extension. Categories are flavor �
 
 Compound extensions: match on the last extension but special-case known compounds: `.tar.gz` → archive, `.tar.xz` → archive, `.tar.bz2` → archive, `.tar.zst` → archive, `.jpeg` → image (alias for jpg).
 
+The name is all that is read. chive does not open a file to say what it is,
+so a path has the same category on every machine, whether or not the file is
+there.
+
+The extension is what follows the last dot inside the name. The dot a name
+begins with is part of the name: `README`, `sh`, `.bashrc` and `.env` have no
+extension, and `.tmux.conf` has `conf`.
+
 Where the extension says nothing, a `backed-up` file takes its recipe's
-`category` if the recipe row has one (`install-package`: `program`).
+`category` if the recipe row has one (`install-package`: `program`), whoever
+chose the recipe: chive, a declaration, or the owner's mark on the file or on
+a folder above it.
 
 ## Ignore list
 

@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::library::Library;
 use crate::mark::{Governing, Mark, MarkKind, MarkLog};
-use crate::model::{DecidedBy, Decision, FileEntry, Seen, State, classify};
+use crate::model::{Category, DecidedBy, Decision, FileEntry, Seen, State, classify};
 use crate::probe::{Asked, Ladder, dead};
 use crate::rules::{self, Rules, Says};
 
@@ -210,16 +210,19 @@ impl<'a> Scanner<'a> {
             // in a directory that is now ignored).
             return None;
         }
-        let owed = |call, decided_by, declaration| FileEntry {
-            path: old.path.clone(),
-            decision: Decision::BackedUp(call),
-            decided_by,
-            declaration,
-            category: old.category,
-            seen: Seen {
-                present: false,
-                ..old.seen.clone()
-            },
+        let owed = |call, decided_by, declaration| {
+            let decision = Decision::BackedUp(call);
+            FileEntry {
+                path: old.path.clone(),
+                category: self.category_of(&old.path, &decision),
+                decision,
+                decided_by,
+                declaration,
+                seen: Seen {
+                    present: false,
+                    ..old.seen.clone()
+                },
+            }
         };
         // A path with a mark of its own was decided before this was asked, so
         // a mark that pins a state here is a folder's. Its recipe is the
@@ -317,13 +320,12 @@ impl<'a> Scanner<'a> {
         let abs = root.join(rel);
         let meta = std::fs::symlink_metadata(&abs).ok();
         let seen = see(meta.as_ref());
-        let category = classify(rel);
         let entry = |decision: Decision, decided_by: DecidedBy| FileEntry {
             path: rel.to_string(),
+            category: self.category_of(rel, &decision),
             decision,
             decided_by,
             declaration: None,
-            category,
             seen: seen.clone(),
         };
 
@@ -375,9 +377,8 @@ impl<'a> Scanner<'a> {
             declared.or(guessed)
         };
         if let Some((call, decided_by, declaration)) = recipe {
-            let mut e = entry(Decision::BackedUp(call.clone()), decided_by);
+            let mut e = entry(Decision::BackedUp(call), decided_by);
             e.declaration = declaration;
-            e.category = category.or(self.library.recipe(&call.recipe).and_then(|r| r.category));
             return Ok(Some(e));
         }
 
@@ -407,6 +408,16 @@ impl<'a> Scanner<'a> {
 }
 
 impl Scanner<'_> {
+    /// What a file is: what its name says and, where the name is silent, what
+    /// the recipe that backs it up says. Never what is in the file, which a
+    /// path that is not on this machine does not have.
+    fn category_of(&self, rel: &str, decision: &Decision) -> Option<Category> {
+        classify(rel).or_else(|| match decision {
+            Decision::BackedUp(call) => self.library.recipe(&call.recipe)?.category,
+            _ => None,
+        })
+    }
+
     /// The recipe for a dangling link that points at a file the catalog can
     /// rebuild. Such a link cannot be proved dead: its target was lost, and
     /// losing things is what the archive is for.

@@ -880,10 +880,28 @@ in every sense that matters.
 
 ## Categories as extension lists
 
-Extension-based classification is the MVP because it is simple and
-deterministic. MIME-type detection is a future improvement (D7). Compound
-extensions (`.tar.gz`) are special-cased because the last-extension rule gets
-them wrong.
+A file's category is read from its name, and chive does not open a file to
+say what it is (D7, ruled 12-01). A category decides nothing: no rule reads it
+and no recipe is chosen by it, so what matters is that the word is honest and
+the same everywhere. The archive speaks of files that are not there — one that
+has gone missing, one on the machine that restores — and a name is all those
+have. Reading the bytes would give a file one kind of category while it is
+there and another when it is not. The name is also what the owner reads on the
+same row.
+
+A name speaks through its extension only. A file whose whole name is a word
+from the table is a file called that: a binary called `sh` is not shell
+source, and for a while it was listed as `code`. The dot a dot-file begins
+with is how its name is spelled, not the start of an extension, so `.bashrc`
+has none; but `.tmux.conf` ends in one like any other file, and a home
+directory is full of those.
+
+Where the name says nothing, the recipe that backs the file up may say what it
+is, and it does not matter who chose the recipe. A file a package owns is a
+program whether chive found that out or the owner said so.
+
+Compound extensions (`.tar.gz`) are special-cased because the last-extension
+rule gets them wrong.
 
 Camera raw formats (`nef`, `arw`, `cr2`, `dng`, `orf`, `raw`) are images. A raw
 photograph is the file this project keeps reaching for when it needs an example
