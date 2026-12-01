@@ -37,8 +37,7 @@ impl Store {
         self.dir.join("config.toml")
     }
 
-    /// The default catalog TOML destination (`catalog.toml` in the config dir),
-    /// used when `export`/`scan` gets no explicit `--to`.
+    /// The catalog. A link here leads to where the owner keeps it.
     pub fn default_catalog_file(&self) -> PathBuf {
         self.dir.join("catalog.toml")
     }
@@ -58,12 +57,16 @@ impl Store {
         std::fs::create_dir_all(&self.dir)
     }
 
-    /// Whether `path` is a file of this store, however it is spelled.
+    /// Whether `path` is a file of this store, however it is spelled. The
+    /// catalog is one wherever it is kept: the store may only link to it.
     pub fn holds(&self, path: &Path) -> bool {
         let resolved = |p: &Path| {
             crate::catalog::real_path(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
         };
-        resolved(path).starts_with(resolved(&self.dir))
+        let path = resolved(path);
+        path.starts_with(resolved(&self.dir))
+            || crate::catalog::where_it_leads(&self.default_catalog_file())
+                .is_ok_and(|kept| path == resolved(&kept))
     }
 
     /// Take the store for one command that changes it. A command reads the
@@ -173,6 +176,15 @@ mod store_tests {
         std::os::unix::fs::symlink(&s.dir, &link).unwrap();
         assert!(s.holds(&link.join("catalog.toml")));
         assert!(s.holds(&s.dir.join("..").join("chive").join("catalog.toml")));
+
+        let kept = base.path().join("kept.toml");
+        assert!(!s.holds(&kept));
+        std::os::unix::fs::symlink(&kept, s.default_catalog_file()).unwrap();
+        assert!(
+            s.holds(&kept),
+            "the catalog the store links to is the store's"
+        );
+        assert!(!s.holds(&base.path().join("archive.toml")));
     }
 
     #[test]

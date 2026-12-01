@@ -931,6 +931,38 @@ hole. Nothing has been done about it: the fix is a change to the one store
 (D9), and the number worth acting on is a real home directory's, not a
 guess.
 
+## The archive is the store (D4)
+
+"Off the machine" was once a second file. `export --to` wrote the catalog
+somewhere the owner would commit, and every `mark` after that changed the
+store and left the committed file behind without a word (#44). The obvious
+repair is to have chive keep the second file current, and it was built to see:
+then a mark written by hand in the committed file — which this document
+promises is as good as any other — is erased by the next command, because the
+store is still what is read. Two files with one meaning is the thing "One
+store, not two" removed, and it comes back the moment the archive is anything
+but the store.
+
+So the archive is the store, and the question of keeping it current does not
+arise. What does arise is that it has to leave the machine, and that is the
+owner's to do, with the tool they already use for everything else they cannot
+lose. chive does not commit or push: a push can fail after the mark it was
+for has succeeded, two machines can disagree, and each of those would need an
+answer chive has no business giving.
+
+The directory is carried, and not the catalog alone, because the catalog only
+names recipes. The owner's own are in `library/`, and what to load and which
+rules decide are in `config.toml`. A new machine given the catalog file
+refuses every entry whose recipe it was not also given.
+
+A link is honoured because that is how a file is kept in one place and used
+in another, and a write that replaces the link with a plain file cuts the
+archive off from the repository it is committed in — silently, which is #44
+again for the owner who had done everything right.
+
+What this does not give: chive does not say whether the store has ever left
+the machine, and the store is the one directory a scan does not catalog.
+
 ## Non-goals
 
 Byte recovery and inode forensics are a different product (D0). The restore

@@ -41,24 +41,46 @@ chive holes
 
 # see what a restore would do (nothing runs)
 chive restore --dry-run
-
-# write the catalog somewhere that outlives this machine
-chive export --to catalog.toml
 ```
+
+The archive is the directory chive keeps all this in, `~/.config/chive`:
+the catalog, your own recipes and your settings. Everything you tell chive is
+in it when the command returns. Getting it off the machine is yours to do —
+keep the directory in a repository, in a synced folder, or on a disk. chive
+does not commit, push or sync it.
+
+```bash
+cd ~/.config/chive
+git init
+printf '.lock\ndeclarations/\n' > .gitignore   # chive's working files, not the archive
+git add -A
+```
+
+If the catalog already lives somewhere else, say in your dotfiles, link it:
+a link at `~/.config/chive`, or at `~/.config/chive/catalog.toml`, is written
+through and stays a link. `--config-dir <dir>` names another directory
+outright.
 
 ## Moving to a new machine
 
 ```bash
 # on the old machine (before it's gone)
 chive scan ~/
-chive export --to catalog.toml
-# commit catalog.toml to a repo, or copy it to removable storage
+# commit and push ~/.config/chive, or copy the directory to removable storage
 
-# on the new machine
-chive restore --from catalog.toml
+# on the new machine: put the directory where it was, then
+chive restore
+chive scan ~/ --adopt     # from here on it describes this machine
+```
 
-# then make the catalog this machine's own, marks and all
-chive import --from catalog.toml
+A single file works too, for a catalog you want to hand to someone or keep as
+a snapshot. It is a copy: it holds the catalog as it was when it was written,
+not your own recipes or settings, and nothing you say afterwards reaches it.
+
+```bash
+chive export --to catalog.toml          # old machine
+chive restore --from catalog.toml       # new machine
+chive import --from catalog.toml        # make it this machine's own, marks and all
 chive scan ~/ --adopt
 ```
 
@@ -305,8 +327,9 @@ Categories say what a file is. They don't decide which state it is in.
 
 ## The catalog
 
-The catalog is plain text (TOML) and it is the only store. It lives off-box —
-committed to a repo, or on storage that survives the machine it describes.
+The catalog is plain text (TOML) and it is the only store. The directory it
+is in is the archive, and it should live off-box as well: committed to a repo,
+or on storage that survives the machine it describes.
 
 ## Commands
 
@@ -323,7 +346,7 @@ committed to a repo, or on storage that survives the machine it describes.
 | `chive library [show \| fetch]` | Show the recipe library in force, or refresh declarations |
 | `chive config init` | Write a commented `config.toml` with every setting at its default |
 | `chive config show` | Print the settings actually in effect |
-| `chive export [--to <file>]` | Write the catalog to a file |
+| `chive export [--to <file>]` | Write a copy of the catalog to a file |
 | `chive import [--from <file>]` | Make a catalog file this machine's catalog (`--replace` if it already has one) |
 
 ## Building

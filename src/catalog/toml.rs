@@ -348,7 +348,10 @@ pub fn to_catalog_string(catalog: &Catalog) -> String {
     toml::to_string(&doc).expect("catalog must serialize")
 }
 
+/// Renaming over a link would leave the file it leads to as it was and a
+/// plain file in the link's place, so the file is replaced where it is kept.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let path = &crate::catalog::where_it_leads(path)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = dir.join(format!(
         ".{}.tmp.{}",

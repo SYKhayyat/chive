@@ -9,7 +9,7 @@ Every open question lives here with a status. Do not answer an open question in 
 | D1 | Implementation language — Rust or Common Lisp | **open** | Rust is the reality on disk (7k lines, `Cargo.toml`, musl-static integration targets), so this is a register question rather than a build question. Recorded against #8. CL's REPL advantage is real but is the only thing CL still buys; the code has no use for it. |
 | D2 | Restore manager: call restore periodically or when N files go missing | **open** | Non-goal for MVP. The catalog data model does not preclude a manager later. |
 | D3 | What counts as "absent" on a target machine | **ruled by delegation 12-01** | Nothing at the file's place, or a directory there. Anything else at the place is the file, and chive does not look inside it. The owner's instruction was to pick the open decision the code depends on most and settle it; no answer was named. See "Decided 12-01" below. |
-| D4 | Where the off-box catalog lives | **open** | MVP: user brings their own git/storage. chive produces the TOML. D29 rules where a *declaration* may live (a path or a git URL); it says nothing about the catalog, and `restore --from` takes a file path only so as not to answer this. |
+| D4 | Where the off-box catalog lives | **ruled by delegation 12-01** | In the store. The archive is the directory chive keeps its catalog in, what the owner says is in it when the command returns, and the owner is the one who takes it off the machine; chive sends it nowhere. Any other file holding a catalog is a copy. The owner's instruction was to order everything unresolved and settle the first; no answer was named. See "Decided 12-01, the first of the plan" below. |
 | D5 | Cross-platform recipes: per-OS variants or one portable form | **ruled 11-28** | Variants live on the recipe and resolve at run time. See D5 below. |
 | D7 | Category taxonomy: extension lists vs MIME-type detection | **ruled by delegation 12-01** | The name. A file's category is read from its name, and chive does not open a file to say what it is. Where the name says nothing, the recipe that backs the file up may say. The owner's instruction was to settle the next open decision the code depends on most; no answer was named. See "Decided 12-01, the next one" below. |
 | D12 | GUI framework: Tauri vs egui/iced | **open** | MVP: CLI only. GUI is phase 2. |
@@ -463,7 +463,7 @@ entry opens with what the audit found, on the real binary.
 
 - **Nothing pins a version.** A restore installs the package as the repositories have it now and checks out the branch as it is now. Recorded as a non-goal in `target-state.md`; reversible.
 - **Scale.** One TOML file is read and written whole by every command (D9, which has the measurement of 11-30). See `why.md`, "One store, not two", for what that costs at a quarter of a million files.
-- D1, D2, D4, D12; #15 (the default ignore list), #42, #44, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, and D3 and D7 until they were ruled on 12-01.
+- D1, D2, D12; #15 (the default ignore list), #42, #61. #39's folder recipes were on this list until D43, #41's grouped rendering until D44, D3 and D7 until they were ruled on 12-01, and D4, with #44, until it was ruled later the same day. `docs/PLAN-2026-12-01.md` puts everything still unresolved, here and elsewhere in this file, in the order it has to be settled in.
 
 ## Merging the spec-conformance attempt (11-29)
 
@@ -699,3 +699,88 @@ and `.tmux.conf` has `conf`.
 - **Reversing it**: `category_of` in `src/scan.rs`, which would need the scan root and the bytes; `classify` in `src/model/category.rs` and its two tests about names without an extension and dot-files; `tests/a_files_category_is_read_from_its_name_and_never_from_its_bytes_tests.rs`, which states the ruling itself and gives every file the real signature of another kind of file; the two sentences under the Categories table in `target-state.md`; the first two paragraphs of "Categories as extension lists" in `why.md`; this entry.
 - **Checked by building the reversal**: with a reader of signatures put first in `category_of`, `what_is_in_a_file_does_not_change_what_its_name_says` fails on its first row — `Pictures/scan.png`, with a PDF inside, comes out a `document` — and three more of that file's tests fail with it. With the reader put after the name, that test passes and `a_name_that_says_nothing_leaves_a_file_without_a_category_whatever_is_in_it` fails instead: `README`, with a PNG inside, comes out an `image`. Two more fail with it. No test that existed before this ruling failed either way.
 - **Not read**: `target-state.md` beyond its Categories section, and `why.md` beyond "Categories as extension lists". The instruction was to read this entry and the code it names; the code's own test reads that one section, and the why entry is its pair. `PLAN.md`'s line that lists D7 was struck by its own words.
+
+## Decided 12-01, the first of the plan, under the owner's instruction to order what is open
+
+Four decisions were on the open list after D7: D1, D2, D4 and D12. The owner's
+instruction, later on 12-01, was to write one ordered plan of everything
+unresolved — *"every unresolved decision and open item, the order they must be
+settled in, what each unblocks, and the proof each needs"* — and then: *"settle
+the top one the way #39 was settled, through to a green suite."* The plan is
+`docs/PLAN-2026-12-01.md`. No answer was named. D4 is therefore **ruled by
+delegation**, like D3, D7 and D32–D44: made by the agent that did the work, on
+that instruction, and the owner's to reverse.
+
+**Why D4 is first.** Three other open things cannot be settled before it.
+Scale is a change to the one store (D9), and whether the store may stop being a
+text file a person reads and commits depends on whether the store is the thing
+that leaves the machine. D2's manager restores from an archive, and has to be
+told where one is. #44 — a decision that never reaches the archive — is this
+question under another number. Against that, D1 holds up only D12, and D12
+only #42.
+
+### D4 — The archive is the store, and the owner carries it (ruled by delegation 12-01; settles #44)
+
+**The ruling.** The archive is the store: the directory chive keeps its
+catalog in. What the owner says is in it when the command returns. The owner
+is the one who takes it off the machine — to a repository, a synced folder, a
+disk — and chive sends it nowhere. Any other file that holds a catalog is a
+copy, as it was when it was written.
+
+| The file | It is | What the owner says next is in it |
+|---|---|---|
+| `catalog.toml` in the store | the archive | yes |
+| the file a link at the store's `catalog.toml` leads to | the archive | yes |
+| `catalog.toml` in the directory a link at the store leads to | the archive | yes |
+| `catalog.toml` in a store named with `--config-dir` | the archive | yes |
+| a file written by `export --to` | a copy | no |
+| a file written by `scan --to` | a copy | no |
+| a file read by `restore --from` | a copy | no |
+| a file read by `import --from` | a copy | no |
+
+`a_file_is_the_archive_or_a_copy_exactly_as_the_register_says` reads this table
+out of this file and holds every row to the binary: it lays out a machine on
+which that file holds a catalog, marks a file, and looks in it. A row the test
+has no machine for fails it, and so does a machine it has that the table
+lacks.
+
+That test follows this table, so it would follow a reversal written here and
+built. `only_the_store_holds_what_the_owner_said_last`, beside it, does not
+read this file: it holds the binary to the same eight verdicts as they are
+written in the test. Reversing this ruling means changing it as well, by hand,
+and saying so.
+
+- **Found**, on the real binary:
+  - **The way off the machine that the documents taught was a copy.** `README.md` said `chive export --to catalog.toml`, then commit that file. A `mark` after it changed the store and not the copy, exit 0, and nothing said the copy was behind. That is #44 as it was filed, and it was still so.
+  - **A catalog alone is not enough to restore from.** A file marked `backed-up` with a recipe out of the store's own `library/` was refused on a new machine that had been given the catalog file: `no recipe named … in this machine's library`, exit 3. The same store, copied whole to another new machine, restored it with `chive restore` — no `--from`, no `import`. The owner's recipes, their rules, their ignore list and the names of their declarations are in the store beside the catalog, and in no copy of it.
+  - **A catalog the store only linked to was cut loose by the first write.** With `<store>/catalog.toml` a link to a file in the owner's dotfiles repository, the next command that wrote the catalog put a plain file where the link had been. The repository's file stayed as it was from then on, exit 0, without a word. This is #44 again, for the owner who had already done what this ruling asks.
+  - A copy written with `export --to` onto that linked file took no lock, since the file is not under the store's directory, so it could write back over what another command was recording.
+  - **The spec had said both things.** Store layout calls the directory "git-worthy (the versionable part)" and the catalog "the versionable artifact *and the only store*", and the Non-goals leave syncing it to the owner. The same document said of `scan --to` that "the archive is updated by the scan itself": a second file, called the archive.
+- **The question**: a store is on the machine, and something has to outlive the machine. Are they one thing or two — and if two, who keeps the second one current?
+- **Ruling**: the paragraph and the table above.
+  - **One file, so there is nothing to keep current.** D9 made the catalog the only store because two of them leave it unsaid which is true. An archive beside the store is the second one again. `mark`, `unmark`, `scan`, `clean` and `import` write the store's catalog, and no other file unless the owner names one with `--to`, so what was said last is in the archive by construction and not by a step someone remembers.
+  - **The store is a directory, and the directory is what is carried.** `catalog.toml` says which recipe backs up a file. `library/` and `config.toml` say what the owner's own recipes are, which declarations to load, and which rules decide. A catalog that leaves without them is refused, entry by entry, on the machine that restores.
+  - **Where the store is, is the owner's to say**, by any of the four ways in the table. Through a link the catalog is replaced where it is kept, and the link stays the link the owner made: `where_it_leads` in `src/catalog/mod.rs` is asked by the one function that writes a catalog. A link to a file that is not there yet is where the first scan writes.
+  - **chive sends it nowhere and fetches it from nowhere.** It makes no commit, pushes nothing and uploads nothing, and no setting names a second place: `config.toml` has no key for one, and a key that tries is refused as unknown. The Non-goal stands as it was written, and is now a ruling.
+  - **A copy is the owner's, and chive keeps no account of it.** `export --to` and `scan --to` write one; `restore --from` and `import --from` read one and do not write it. A copy is right for what it is for — a file to hand to somebody, a snapshot on a stick — and carries the catalog and nothing else.
+  - **On another machine, a store put where a store goes is that machine's store.** `chive restore` rebuilds from it, and `chive scan <dir> --adopt` makes it describe the new tree (D41). `--config-dir` reads one where it lies.
+- **Why not a second place that chive keeps current** — `archive = "<path>"` in `config.toml`, written by every command that writes the store, which is what #44 proposed: it was built in a throwaway copy. It is 16 lines and breaks none of the 371 tests. Then a mark written by hand into the committed file — which `why.md`, "Marks are conveniences, the catalog is the interface", promises is as good as one made by a verb — was erased by the next command, exit 0, because the store is what is read. The archive, lying in the scanned home, was cataloged as one more file and called a hole. And it carries the catalog alone, which is the refusal found above.
+- **Why not a setting for where the one catalog is kept**: a link already says it, and now holds. A setting would also take the catalog away from the `library/` and `config.toml` it cannot be restored without. Not built, not measured.
+- **Why not have chive commit and push**: `target-state.md` has called that a non-goal since the first draft, and the reasons have not moved. Credentials, a network, a push that fails after the mark it was for has succeeded, and two machines that disagree would all become chive's. A store in a repository is one `git commit` away from safe, by a tool the owner already trusts with everything else.
+- **What it costs**:
+  - **An archive that has never left the machine dies with it, and chive does not say so.** The store is the one directory a scan never catalogs, so not even D32's question — would this come back on a machine that has nothing — is asked of the thing every other answer is written in.
+  - **A store is trusted whole.** Its catalog is this machine's own under D40: shell text in it runs on the yes that approves the plan, where the same catalog named with `--from` needs a yes of its own. Measured both ways. A store's `library/` may define a recipe that runs anything. So a store is carried from the owner's own machines; an archive from anybody else is a file, named with `--from`.
+  - **The catalog is as big as it is, in a repository.** Measured on the catalog of 250,000 files that D9's figures are for, 80.7 MB: git takes 0.4 s to add it and holds it in 7.3 MB. One `mark` is a change of 13 lines to a person and a second 7.3 MB to git until `git gc` packs the two into 6.0 MB. GitHub warns about a file over 50 MiB and refuses one over 100 MiB; the fixture is 77 MiB, and the real home measured in `why.md`, "One store, not two", at 104 MB, is 99. So Scale has a second reason, and a limit on its answers: whatever makes the store cheaper has to leave it a text file a person can read in a diff.
+  - **One store is one tree** (D41). Two machines cannot both write one archive. Each has its own, in a directory or a branch of its own.
+  - **Every scan changes the file**, if only in the time it records. A store in a repository has something to commit after each one.
+  - **Two things in the store are not the archive**: `.lock`, and the checkouts under `declarations/`, which `config.toml` names by URL and any machine fetches again. chive writes no ignore file for them.
+  - **A catalog the store links to, lying inside the scanned tree, is a file of that tree**, and a scan catalogs it like any other. Only the store's own directory is left out.
+- **Not built**:
+  - **Saying whether the archive has left the machine.** It would be D32's question asked of the store, and for a store in a repository chive already knows how to ask it. It is the first thing this ruling makes possible to ask, and it is a line in `scan` and `stats` that nobody has ruled on.
+  - `restore --from` naming a store, or a URL. A store is read with `--config-dir`; a URL is something the owner clones.
+  - An ignore file, or keeping `.lock` and `declarations/` somewhere else.
+  - Bringing two catalogs together. An archive from one machine and the marks made on another are still one or the other (`import --replace`).
+  - **Left as they are**: `export` with no `--to` writes the store's catalog over itself, which puts a catalog edited by hand back in chive's own layout and does nothing else; and `scan --to`, which is a scan and a copy in one command.
+- **Reversing it**: `where_it_leads` in `src/catalog/mod.rs`, and the lines that ask it in `atomic_write` in `src/catalog/toml.rs` and `Store::holds` in `src/store.rs`; `tests/the_archive_is_the_store_and_the_owner_carries_it_tests.rs`, which states the ruling itself; "The archive" in `target-state.md`, with the sentences under Store layout, `chive scan`, `chive export` and the Non-goals that now point at it; "The archive is the store" in `why.md`; the two flows at the top of `README.md`; this entry. A second place needs a key in `Config`, and `no_setting_names_another_place_for_the_archive` names the four spellings it refuses today.
+- **Checked by building the reversal**: with the catalog renamed over a link, as it was, four tests of that file fail — the link's row of the table, the same file in `only_the_store_holds_what_the_owner_said_last`, and the two tests about links. With `archive.path` added to `config.toml` and written by every save, the 16 lines above, `no_setting_names_another_place_for_the_archive` fails. No test that existed before this ruling failed either way.
+- **Read, and not read**: in `target-state.md`, "What chive is", "Whose word a catalog is", "Restore" as far as the plan, "Catalog root", "Store layout", the CLI reference for `scan`, `clean`, `library`, `config`, `export` and `import`, the Non-goals and the two sections after them; in `why.md`, "Marks are conveniences", "The archive is the product", "Whose word a catalog is", "The catalog follows its owner", "One store, not two" and the Non-goals. The rest of both documents was not read for this ruling. The example blocks of output in `target-state.md` were not touched and are still held by nothing (#61).

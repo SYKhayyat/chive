@@ -176,6 +176,28 @@ pub fn real_path(path: &Path) -> std::path::PathBuf {
     out
 }
 
+/// A chain of links longer than this is taken for one that never ends.
+const MOST_LINKS: usize = 40;
+
+/// The file a write to `path` lands in: `path` itself, or the file the links
+/// at `path` lead to, whether or not that file is there yet.
+pub fn where_it_leads(path: &Path) -> Result<std::path::PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..MOST_LINKS {
+        let Ok(target) = std::fs::read_link(&at) else {
+            return Ok(at);
+        };
+        at = match at.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    Err(Error::Io(std::io::Error::other(format!(
+        "{} is a link that never leads to a file",
+        path.display()
+    ))))
+}
+
 /// Resolve `.` and `..` in a path *textually`, leaving a leading `/` and any
 /// prefix before the first `..` that cannot be resolved.
 ///
@@ -605,5 +627,33 @@ mod catalog_tests {
             "{}",
             got.display()
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_write_lands_where_the_links_lead_and_a_link_to_itself_is_refused() {
+        use std::os::unix::fs::symlink;
+        let base = tempfile::tempdir().unwrap();
+        let at = |name: &str| base.path().join(name);
+
+        assert_eq!(where_it_leads(&at("plain")).unwrap(), at("plain"));
+
+        symlink(at("kept/catalog.toml"), at("by-full-path")).unwrap();
+        assert_eq!(
+            where_it_leads(&at("by-full-path")).unwrap(),
+            at("kept/catalog.toml"),
+            "the file need not be there yet"
+        );
+
+        symlink("kept/catalog.toml", at("beside")).unwrap();
+        symlink("beside", at("through-a-second")).unwrap();
+        assert_eq!(
+            where_it_leads(&at("through-a-second")).unwrap(),
+            at("kept/catalog.toml")
+        );
+
+        symlink("round", at("round")).unwrap();
+        let refused = where_it_leads(&at("round")).unwrap_err().to_string();
+        assert!(refused.contains("never leads to a file"), "{refused}");
     }
 }

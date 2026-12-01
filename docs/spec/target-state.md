@@ -376,7 +376,8 @@ A catalog may have come from anywhere, and its arguments end up in commands. So:
 can say anything. So it matters which catalog is speaking:
 
 - **This machine's own catalog** holds what its owner typed here. Its shell
-  text runs when the owner approves the plan.
+  text runs when the owner approves the plan. A store the owner carried from
+  another machine and put in place is this machine's own (D4).
 - **An archive named with `--from`** is a file from somewhere. Its shell text
   is shown in the plan like everything else, and runs only with
   `--run-commands` or a second, separate yes at the prompt. `--yes` alone
@@ -568,8 +569,9 @@ chive restore [<path>...] [--from <archive>] [--root <dir>] [--exclude <path>]..
 One command takes a machine and makes it match the archive (D31). It plans
 first, shows what it will do, then applies exactly that.
 
-- **The archive** is `--from <file>`, read directly — a fresh machine needs no
-  import first — or this machine's own catalog.
+- **The archive** is this machine's store, its own or one carried from
+  another machine (D4). `--from <file>` reads a copy of a catalog instead,
+  directly: a fresh machine needs no import first.
 - **The root** is `--root <dir>`; without it, the archive's own root while that
   exists on this machine, and this machine's home when it does not (which is
   every archive that came from another machine).
@@ -856,10 +858,35 @@ The config directory defaults to `~/.config/chive/`. It is a git-worthy director
 └── declarations/        # checkouts of declarations named by git URL
 ```
 
-The catalog TOML is the versionable artifact *and the only store*. It is written
-by `chive export`, or by `chive scan --to <path>` directly to a path the user
-specifies. There is no derived index beside it (see `why.md`, "One store, not
-two").
+The catalog TOML is the only store. There is no derived index beside it (see
+`why.md`, "One store, not two").
+
+### The store is the archive (D4)
+
+This directory is the archive. What the owner says — a mark, a scan, a clean —
+is in it when the command returns, and no other command has to be run for it
+to be.
+
+- **The owner takes it off the machine**: the directory kept in a repository,
+  in a synced folder, on a disk. chive makes no commit, pushes nothing and
+  uploads nothing, and no setting names a second place to write.
+- **Where the store is, is the owner's to say**: `--config-dir`,
+  `CHIVE_CONFIG_DIR`, a link where the directory would be, or a link where
+  `catalog.toml` would be. A catalog is written where a link leads, and the
+  link stays a link.
+- **The directory is what is carried, not the catalog alone.** `library/` and
+  `config.toml` hold the owner's own recipes, the declarations to load and the
+  rules, and an entry whose recipe the restoring machine does not have is
+  refused by name. On another machine the directory, put where a store goes
+  or named with `--config-dir`, is that machine's store: `chive restore`
+  rebuilds from it, and `chive scan <dir> --adopt` makes it describe the new
+  tree (D41). It is trusted as the owner's own (D40).
+- **Any other file that holds a catalog is a copy**, as it was when it was
+  written: what `export --to` and `scan --to` write, and what `restore --from`
+  and `import --from` read. chive does not write a copy again, and does not
+  know whether one is behind.
+- `.lock` and the checkouts under `declarations/` are chive's working files.
+  They are in the directory and are not part of the archive.
 
 ## Catalog TOML schema
 
@@ -1025,8 +1052,8 @@ chive scan <path> [--to <file>] [--ignore <name>...] [--forget-missing] [--adopt
 
 Walks `<path>`, asks the library's recipes about each file, applies the owner's
 rules and declarations, re-applies the owner's marks, and writes the catalog.
-With `--to`, the catalog is also written to that path — the archive is updated
-by the scan itself, not by a separate manual export (#44).
+With `--to`, a copy of the catalog is also written to that path, as of this
+scan. The archive is the store, which every scan writes (D4).
 
 `--forget-missing` drops backed-up entries whose file is gone instead of
 keeping them for `restore` (D38). `--adopt` takes over a catalog written for a
@@ -1225,8 +1252,9 @@ chive config show
 chive export [--to <file>]
 ```
 
-Writes the catalog as TOML, marks included. Default: `catalog.toml` in the
-config directory.
+Writes a copy of the catalog as TOML, marks included, to `--to <file>`. A copy
+is not written again when the archive changes (D4). Without `--to` it writes
+the store's own `catalog.toml` over itself, in chive's layout.
 
 ### chive import
 
@@ -1243,7 +1271,7 @@ asks before going on, unless `--yes` (D40).
 
 - Byte-level recovery of deleted or unlinked file content. chive re-derives from a source, it does not recover raw bytes.
 - Block/FS forensics (inode or MFT parsing) for unlinked data.
-- Cloud sync of the catalog itself (user brings their own version control or storage).
+- Sending the archive anywhere. The store is the archive and the owner carries it, with their own version control or storage; chive makes no commit, pushes nothing and syncs nothing (D4, ruled 12-01).
 - The restore manager (periodic/triggered restore when files go missing). This is open question D2, deliberately not part of the MVP.
 - Comparing what is at a file's place with what the archive describes. Whatever is there is the file, unless it is a directory (D3, ruled 12-01).
 - Pinning a version. A restore installs a package as its repository has it
