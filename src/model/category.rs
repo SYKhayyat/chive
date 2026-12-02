@@ -92,26 +92,31 @@ const EXTENSIONS: &[(Category, &[&str])] = &[
 /// archive as a whole, whatever the last extension alone would say (D8).
 const TAR_COMPRESSIONS: &[&str] = &["gz", "xz", "bz2", "zst"];
 
-/// Classify a path by its (case-insensitive) extension. Returns `None` for a
-/// name with no extension and for an extension no category lists.
-pub fn classify(path: &str) -> Option<Category> {
+/// What follows the last dot inside a file's own name, in lower case, or
+/// `None` where the name has no such dot. The dot a name begins with is part
+/// of the name: `.bashrc` and `sh` have no extension, `.tmux.conf` has `conf`.
+pub fn extension(path: &str) -> Option<String> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let lower = name.to_ascii_lowercase();
-    // The dot a name begins with is part of the name: `.bashrc` and `sh` have
-    // no extension, `.tmux.conf` has `conf`.
-    let (_stem, extensions) = lower.trim_start_matches('.').split_once('.')?;
-    let syllables: Vec<&str> = extensions.split('.').filter(|p| !p.is_empty()).collect();
-
-    match syllables.last().copied()? {
-        ext if TAR_COMPRESSIONS.contains(&ext) && penultimate_is_tar(&syllables) => {
-            Some(Category::Archive)
-        }
-        ext => classify_single(ext),
-    }
+    let (_before, ext) = name.trim_start_matches('.').rsplit_once('.')?;
+    (!ext.is_empty()).then(|| ext.to_ascii_lowercase())
 }
 
-fn penultimate_is_tar(syllables: &[&str]) -> bool {
-    syllables.len() >= 2 && syllables[syllables.len() - 2] == "tar"
+/// Classify a path by its extension. Returns `None` for a name with no
+/// extension and for an extension no category lists.
+pub fn classify(path: &str) -> Option<Category> {
+    let ext = extension(path)?;
+    if TAR_COMPRESSIONS.contains(&ext.as_str()) && is_a_wrapped_tar(path, &ext) {
+        return Some(Category::Archive);
+    }
+    classify_single(&ext)
+}
+
+fn is_a_wrapped_tar(path: &str, compression: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower
+        .strip_suffix(compression)
+        .and_then(|rest| rest.strip_suffix('.'))
+        .is_some_and(|rest| rest.ends_with(".tar"))
 }
 
 fn classify_single(ext: &str) -> Option<Category> {

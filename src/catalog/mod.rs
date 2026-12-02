@@ -101,12 +101,13 @@ pub fn root_in_scope(root: &str, scope: RootScope) -> Result<Option<String>> {
             "catalog root is {root:?}; HOME and USERPROFILE are unset, so chive cannot tell whether it is inside your home"
         )));
     };
-    // Normalise textually rather than canonicalising, because a catalog from
-    // another machine legitimately names a root that does not exist here, and a
-    // check that silently falls back to a lexical comparison when
-    // `canonicalize` fails is the check that let #47 through:
-    // `/home/u/../etc` starts with `/home/u` as a *spelling*.
-    if normalize_lexical(Path::new(root)).starts_with(normalize_lexical(&home)) {
+    // Both sides are resolved as far as they exist here: `$HOME` is often a
+    // link, and a root may be a link that leads out of the home. A catalog
+    // from another machine names a root that is not here, so what is left of
+    // it has its `..` folded as text and is resolved once more:
+    // `/home/u/../etc` starts with `/home/u` only as a spelling (#47).
+    let place = |path: &Path| real_path(&normalize_lexical(&real_path(path)));
+    if place(Path::new(root)).starts_with(place(&home)) {
         return Ok(None);
     }
     match scope {

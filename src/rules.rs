@@ -190,12 +190,7 @@ pub fn facts_for(abs: &Path, rel: &str, size: i64, asked: &crate::probe::Asked) 
     Facts {
         path: rel.to_string(),
         size,
-        extension: rel
-            .rsplit('.')
-            .next()
-            .filter(|e| *e != rel)
-            .unwrap_or_default()
-            .to_ascii_lowercase(),
+        extension: crate::model::extension(rel).unwrap_or_default(),
         is_symlink,
         link_resolves: crate::probe::dead::link_resolves_for_rule(abs),
         package: asked.package().unwrap_or_default().to_string(),
@@ -224,7 +219,7 @@ mod rules_tests {
         Facts {
             path: path.into(),
             size: 10,
-            extension: path.rsplit('.').next().unwrap_or_default().to_string(),
+            extension: crate::model::extension(path).unwrap_or_default(),
             ..Facts::default()
         }
     }

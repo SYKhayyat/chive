@@ -285,6 +285,15 @@ once into the store and read from there; a command never pulls on its own,
 because a library that changes underneath a scan changes what files become
 without anyone having asked.
 
+**Whoever clones it holds the store (D49).** The first command to need a
+declaration clones it, and that may be a command that otherwise only reads:
+`library show`, or `restore --dry-run` on a new machine, where the store
+arrived without its checkouts. The lock D41 gave the store goes with the
+write, not with the command's name, so it is taken where the clone is decided
+and a later command cannot forget it. Refusing to clone from a command that
+reads was the other answer. It would have made the first thing an owner runs
+on a new machine fail until they ran a command they had never needed.
+
 **A declaration that cannot be read stops the command.** Skipping it would turn
 every file it backs up into a guess or a hole, silently, and the next `clean` or
 `restore` would act on that.
@@ -357,6 +366,16 @@ defense is not one. The entry is now refused in the plan, by name.
 restore into a new directory — and the old code resolved the path through its
 existing ancestors but took the root as typed. Below a symlinked directory
 (`/tmp` on macOS) every path then resolved "outside" its own root.
+
+**"Outside your home" is the same question (D48).** It was the one check left
+that compared spellings. A scan records its root resolved, and `$HOME` was
+taken as written, so on a machine whose home is reached through a link the
+owner's own catalog was "outside your home": named at every import, and
+refused under `home-only`, the setting an owner chooses to be safe. The same
+comparison called a link in the home that leads out of it "inside". Both are
+resolved now, as far as they exist here; what does not exist here is compared
+as text, with its `..` folded first, because a catalog from another machine
+names a root this one has never had.
 
 `clean` refuses the whole run rather than skipping the entries it may not
 touch: a containment failure that exits 0 having removed something else is the
@@ -442,6 +461,11 @@ the owner's policy, so chive does not second-guess them — but editing or
 removing the rule or the declaration withdraws them, which is the escape hatch
 chive's own guesses do not need.
 
+No setting makes a guess of chive's stand (D51). The register once said one
+could, and called it a footgun in the same sentence. It was never built. An
+owner who wants a folder left as it is says so with a mark on the folder,
+which is in the catalog, names who decided, and can be taken back.
+
 ## Marks are conveniences, the catalog is the interface
 
 The TOML is hand-editable and a mark written by hand is exactly as valid as one
@@ -485,6 +509,15 @@ perverse result: a rule calling a git-tracked file backed up turned a file
 chive could rebuild into one it said it could not. It is an error now (D34).
 What a rule can say is what an owner can say without saying how: this needs
 backing up, this does not, this may be deleted.
+
+`extension` is one word with one meaning (D50). A category is read from the
+extension, and a rule is shown it, and for a while those were two readings:
+the rule's took what follows the last dot of the whole path, so a file with
+no extension in a folder called `proj.d` had the extension `d/readme`, and
+`.bashrc` had `bashrc` where the category said it had none. A rule written
+from the document's definition did not match the files the document said it
+would. Both now ask one function. A rule that means a dot-file by name has
+`path` for that.
 
 The fact a rule uses to ask about the owning package is `package_name`.
 `package` is a reserved word in Rhai, so the fact the spec had promised under
@@ -593,6 +626,27 @@ claim "everything I asked for happened." A run that restored nine files and
 failed on the tenth must not exit 0 (#18). Every file is still attempted and
 reported, but the final status carries the worst outcome: 1 for a command that
 failed, 3 for an entry that was refused. `clean` obeys the same rule.
+
+## A question nobody answers is not a no (D47)
+
+chive asks before it removes, rebuilds, or runs shell text it was handed. An
+answer of no is the owner deciding, and a command that did what its owner
+decided has succeeded. Standard input that ends without a word is something
+else: a job with no terminal, a pipe that closed. Nobody decided anything.
+
+`restore` and `import` told the two apart from D39 on. `clean` did not: with
+nobody there it printed `nothing removed` and exited 0, so a nightly job
+written without `--force` would report success every night and remove
+nothing. The exit code is the claim "what I asked for happened, or I decided
+against it", and neither is true of it.
+
+The rule is about being asked, so it is one function's and not one command's:
+whatever chive asks, silence is never a yes and never a success, and the
+message names the flag that would have answered, which is not the same flag
+for every command.
+
+chive reads the answer and does not ask whether there is a terminal. A script
+that pipes an answer in has answered.
 
 ## A restore that produced nothing is a failure
 

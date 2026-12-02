@@ -14,7 +14,7 @@ use crate::library::{self, Library, Machine, Os};
 use crate::probe::Ladder;
 use crate::runner::{Real, Runner};
 use crate::scan::{Request, Scanner};
-use crate::store::Store;
+use crate::store::{Store, StoreLock};
 
 pub struct App {
     pub store: Store,
@@ -23,6 +23,9 @@ pub struct App {
     declare: Vec<String>,
     /// PATH is consulted once per program, not once per file that needs it.
     programs: RefCell<HashMap<String, bool>>,
+    /// The store's lock, from the moment this command has to write into the
+    /// store until it ends.
+    held: RefCell<Option<StoreLock>>,
 }
 
 impl App {
@@ -36,7 +39,17 @@ impl App {
             runner,
             declare,
             programs: RefCell::default(),
+            held: RefCell::default(),
         }
+    }
+
+    /// Take the store for the rest of this command, unless it already has it.
+    pub fn hold_store(&self) -> Result<()> {
+        let mut held = self.held.borrow_mut();
+        if held.is_none() {
+            *held = Some(self.store.lock()?);
+        }
+        Ok(())
     }
 
     pub fn runner(&self) -> &dyn Runner {
@@ -72,7 +85,13 @@ impl App {
     }
 
     pub fn library(&self, config: &Config) -> Result<Library> {
-        library::source::load(&self.store, &self.declarations(config), self.runner())
+        let declarations = self.declarations(config);
+        // A checkout is written into the store, so a command that has to
+        // fetch one is a command that writes, whichever command it is.
+        if library::source::any_unfetched(&self.store, &declarations) {
+            self.hold_store()?;
+        }
+        library::source::load(&self.store, &declarations, self.runner())
     }
 
     pub fn has_program(&self, program: &str) -> bool {

@@ -147,12 +147,12 @@ fn clean_asks_first_and_removes_only_what_is_not_needed() {
     assert!(env.has("junk.bin"));
 
     // Nobody is at the terminal to say yes.
-    let unanswered = env.ok(&["clean"]);
+    let unanswered = env.exits(3, &["clean"]);
     assert!(
         unanswered.contains("Remove 2 file(s)? [y/N]"),
         "{unanswered}"
     );
-    assert!(unanswered.contains("nothing removed"), "{unanswered}");
+    assert!(unanswered.contains("nothing was removed"), "{unanswered}");
     assert!(env.has("junk.bin"));
 
     let out = env.ok(&["clean", "--force"]);

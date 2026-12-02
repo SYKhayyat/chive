@@ -69,6 +69,11 @@ is not needed and may be. The owner says which.
 | chive: the file is provably dead | `not-needed`, removable | `chive` |
 | chive: nothing explains it | `needs-backup` | `chive` |
 
+**Who decided is also how long it holds** (D22, D51). The owner's word — a
+mark, a rule, a declaration — holds until the owner takes it back. What chive
+decided by itself is decided again from the evidence at every scan, and no
+setting makes it stand.
+
 **Provably dead** is the only way chive puts a file in `not-needed` by itself,
 and it is narrow on purpose. chive may do so only when it can *prove* the file
 already cannot do its job, never when it merely looks like junk:
@@ -440,7 +445,8 @@ a repository holding `chive.toml`. A relative path in `config.toml` is relative
 to `config.toml`; one given to `--declare` is relative to where chive runs. A
 git declaration is cloned the first time it is needed, into
 `<config-dir>/declarations/`, and read from that checkout afterwards;
-`chive library fetch` updates it.
+`chive library fetch` updates it. The command that clones it holds the
+store's lock from then on, whichever command it is (D49).
 
 A URL may end in `#<rev>` — a commit, a tag or a branch — to hold the
 declaration there. A declaration can define a recipe that runs anything, so
@@ -549,6 +555,8 @@ A script sees the file's `path`, `size`, `extension`, `is_symlink`,
 (it is in a repository that has not been told about it and does not ignore it:
 new work). It returns `"needs-backup"`, `"not-needed"` (leave it where it is),
 `"removable"` (not needed, and `clean` may delete it), or `()` for no opinion.
+`extension` is the extension as "Categories" defines it, and `""` where the
+name has none (D50).
 
 A rule cannot say a file is backed up: it has no way of saying how. A rule that
 returns `"backed-up"` stops the scan and is named (D34).
@@ -682,10 +690,17 @@ failed:       Documents/thesis.pdf — exit code 1: cp: /mnt/nas/thesis.pdf: No 
 
 **Exit status.** 0 when everything selected was restored or was already here; 1
 when any command failed; 3 when nothing failed but something was refused.
-`--dry-run` exits 3 when the plan refuses anything. A plan that nobody answers
-— there is no terminal — exits 3 as well: nothing was restored, and a script
-must be able to tell. Answering "no" is a decision and exits 0. `clean` follows
-the same honesty rule: a path it could not remove makes the exit non-zero.
+`--dry-run` exits 3 when the plan refuses anything. `clean` follows the same
+honesty rule: a path it could not remove makes the exit non-zero.
+
+**A question nobody answers** (D47). chive asks before it applies a plan,
+before it runs shell text an archive brought, before `import` makes such text
+this machine's own, and before `clean` removes anything. Where standard input
+ends without a word — there is no terminal — nobody answered. What the
+question was about does not happen, chive says that nobody answered and names
+the flag that answers ahead of time (`--yes`, `--run-commands`, `--force`),
+and the exit is 3: a script must be able to tell. Answering "no" is a
+decision and exits 0, and an empty line is a no.
 
 ### A file already in the way
 
@@ -751,7 +766,10 @@ The same rule covers a recipe argument that names a directory (above), and a
 `meta.root` itself is validated at construction: empty, relative, and `/` are
 refused outright. `policy.catalog.root_scope` governs only the judgement call of
 whether a root outside your home is acceptable — asked by `import`, and by
-`restore` when it would write into the archive's own root.
+`restore` when it would write into the archive's own root. Outside is said of
+the place and not of the spelling (D48): `$HOME` and the root are each
+resolved as far as they exist on this machine. A home reached through a link
+is home, and a root that is a link leading out of the home is outside it.
 
 ## Policies (config.toml)
 
@@ -814,7 +832,10 @@ its name.
 - `import` refuses while this machine already has a catalog, and says how many
   marks it holds. `--replace` is the owner saying so.
 - One command at a time changes a store. The commands that write hold a lock;
-  a second one is refused rather than left to write back what it read.
+  a second one is refused rather than left to write back what it read. A
+  command that only reads takes none and is answered meanwhile. One that has
+  to fetch a git declaration first is, for that once, a command that writes
+  (D49).
 
 ## Categories
 
@@ -840,7 +861,9 @@ there.
 
 The extension is what follows the last dot inside the name. The dot a name
 begins with is part of the name: `README`, `sh`, `.bashrc` and `.env` have no
-extension, and `.tmux.conf` has `conf`.
+extension, and `.tmux.conf` has `conf`. A name that ends in its dot has none,
+and a folder's name is no part of it: `proj.d/README` has none. It is in
+lower case. A rule's `extension` is this same word (D50).
 
 Where the extension says nothing, a `backed-up` file takes its recipe's
 `category` if the recipe row has one (`install-package`: `program`), whoever
@@ -1292,7 +1315,9 @@ chive clean [--dry-run] [--force]
 ```
 
 Removes the files that are `not-needed` and removable. Without `--force`, lists
-them and asks for confirmation. `--dry-run` lists them and stops.
+them and asks for confirmation. `--dry-run` lists them and stops. A no removes
+nothing and exits 0; if nobody answers, nothing is removed and the exit is 3
+(D47).
 
 ```
 Would remove 2 file(s):

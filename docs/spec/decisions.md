@@ -19,6 +19,11 @@ Every open question lives here with a status. Do not answer an open question in 
 | D44 | Grouped rendering: rows that belong to one another, said as one group (#41) | **ruled by delegation 11-30** | `status` lists neighbouring files that one mark of the owner's decided as one group, and says once what stands under them. Rows that only read alike are not joined. The owner's instruction named the aim and that boundary and asked for the smallest honest version; the shape is the agent's. See "Decided 11-30" below; the owner's to reverse. |
 | D45 | The examples in `target-state.md`: held by a test, or deleted (#61) | **ruled by delegation 12-01** | Held. What a fenced block of `target-state.md` shows is what chive does, and one test file holds the real binary to every block; a block nothing holds fails the suite, and so does a check that notices nothing. The owner's instruction was to settle the next unresolved item; no answer was named. See "Decided 12-01, after the audit of the plan" below. |
 | D46 | The default ignore list, and what a path behind a name on it is (#15) | **ruled by delegation 12-01** | A name on the list is a guess about a directory and no verdict on its files. What the owner named, by scanning it, marking it or declaring it, is looked at whatever it is called, and nothing else behind the name is. The ten names stay; whether `build`, `dist` and `target` belong among them was not measured on a real home. The owner's instruction was to settle the next item of the open list; no answer was named. See "Decided 12-01, the next of the open list" below. |
+| D47 | A question nobody answers: is it a no ((b) of the plan's item 6) | **ruled by delegation 12-01** | No. Standard input that ends without a word is nobody: what the question was about does not happen, the command says so and names the flag that answers ahead of time, and it exits 3. `clean` exited 0 there. See "Decided 12-01, the five disagreements of the plan's item 6" below. |
+| D48 | "Outside your home": the path as written, or the place ((c) of item 6) | **ruled by delegation 12-01** | The place. `$HOME` and the root are each resolved as far as they exist here. A home reached through a link is home, and a link in the home that leads out of it is not. |
+| D49 | A command that reads, and has to fetch a declaration first ((d) of item 6) | **ruled by delegation 12-01** | It holds the store's lock from then on, whichever command it is. `library show` and `restore --dry-run` cloned into a store another chive held. |
+| D50 | "The extension": one reading or two ((g) of item 6) | **ruled by delegation 12-01** | One, D7's: what follows the last dot inside the file's own name. A rule was shown `d/readme` for `proj.d/README` and `bashrc` for `.bashrc`. |
+| D51 | Sticky-inferred as a setting: missing, or never meant ((e) of item 6) | **ruled by delegation 12-01** | Never built and not to be. Whether a decision holds follows from who made it. D22's sentence is corrected. |
 
 ## Ruled decisions
 
@@ -80,7 +85,7 @@ Every open question lives here with a status. Do not answer an open question in 
 
 - **Status**: ruled
 - **Why**: Deletion must be previewed and confirmed. This mirrors Shall's removal guard (U26 rule).
-- **Ruling**: `chive clean` requires confirmation unless `--force`. `--dry-run` prints what would be removed.
+- **Ruling**: `chive clean` requires confirmation unless `--force`. `--dry-run` prints what would be removed. With nobody there to confirm, nothing is removed and the exit is 3 (D47, 12-01).
 
 ### D11 — TOML schema
 
@@ -187,16 +192,16 @@ Every open question lives here with a status. Do not answer an open question in 
 
 - **Status**: ruled
 - **Why**: The question "what happens when evidence changes underneath a standing verdict?" only arises for verdicts chive *inferred*. For owner verdicts there is nothing to rule on — an owner act is the newest word and only the owner may supersede it. The asymmetry matters because D21's evidence rule only pays off if chive can retract its own inference: a dangling symlink gets repointed, and a recomputing scan promotes it to `restorable` via `ln -s`. An inferred `disposable` that outranked that fresh evidence would let `clean` delete a link the owner just repaired.
-- **Ruling**: stickiness is a per-verdict setting, defaulted per origin:
+- **Ruling**: whether a verdict is sticky follows from its origin, and nothing sets it (D51):
 
-  | Origin | Default | Meaning |
-  |--------|---------|---------|
+  | Origin | It is | Meaning |
+  |--------|-------|---------|
   | Owner (`mark` / `unmark`, or hand-edited) | sticky | Survives rescan until the owner changes it. |
   | Chive's own guess (a recipe a probe proposed, provable-dead, a hole) | recompute | Decided again from evidence every scan — and, for provable-dead, again when `clean` runs (D19, 11-28). |
   | Rule (`[[rules]]`) | sticky | Owner-authored policy, so treated as owner intent — but withdrawable by editing or removing the rule. |
   | Declaration (`[[backup]]`, D29) | sticky | The owner's written word, like a rule: it holds while the declaration is loaded and says so, and is withdrawn by editing the declaration or by no longer loading it. |
 
-  **Sticky-inferred is configurable and is a footgun.** It re-opens #43 through config: a stale `disposable` becomes permanent, because a verdict that nothing may revise is a verdict nothing may correct. It is a legitimate setting (an owner who has audited a subtree may want it frozen) and its hazard is recorded in `why.md` next to the rule.
+  **Corrected 12-01 (D51).** This entry said stickiness was a setting, and that a sticky guess of chive's own could be configured. No such setting was ever built and none is to be: a verdict that nothing may revise is a verdict nothing may correct.
 
 ### D23 — `chive holes` is the work list
 
@@ -241,6 +246,8 @@ Every open question lives here with a status. Do not answer an open question in 
   | `any` | Accept anything. |
 
 - **Corrected 11-30 (this table, not the code)**: the table marked `home-only` as the default. The default has been `warn` since the commit that built the ruling (bcc7552, 10-06), whose message says so and why: a catalog written on another machine names *that* machine's root, which by construction is not your home, so `home-only` refuses the migration chive exists for — it broke the cross-machine tests, which is how it was found. `target-state.md`, the README, the config template and the tests all say `warn`; only this table kept the first draft. A test in `src/config.rs` now reads the `(default)` marks out of this file and holds them against the code. Decided under the owner's instruction to fix whichever side is wrong; reversing it is changing the code's default and this table together.
+
+- **Corrected 12-01 (the code, D48)**: "outside your home" is said of the place. The code compared the root, which a scan records resolved, with `$HOME` as it is spelled, so a home reached through a link was outside itself and a link in the home that leads out of it was inside.
 
 - **Extended 11-28**: `restore --from <archive>` reads an archive without importing it, so the same judgement is asked there: when the root it would write into is the archive's own (no `--root` given) the policy above applies — named under `warn`, refused under `home-only`.
 
@@ -427,7 +434,7 @@ entry opens with what the audit found, on the real binary.
   - Commands run with the terminal attached: they read chive's input, and what they print is shown as it is printed.
   - A manager row says `root = true` instead of spelling `sudo`; `sudo` is used, and needed, only where chive is not root. `install` carries the manager's own "assume yes". A row may carry `repair`, run only if the file is still missing after `install`.
   - A link restored before what it points at is reported as restored, with where it points and that nothing is there.
-  - A plan nobody answers (no terminal) exits 3, not 0. An explicit "no" is still 0.
+  - A plan nobody answers (no terminal) exits 3, not 0. An explicit "no" is still 0. D47 holds every question chive asks to this, `clean`'s among them.
 - **Not verified**: the built-in rows against the real `apt-get`, `pacman`, `dnf`, `apk` and `xbps-install`. They follow each tool's documented flags.
 
 ### D40 — Shell text an archive brings needs its own yes (ruled by delegation 11-29)
@@ -445,7 +452,7 @@ entry opens with what the audit found, on the real binary.
 - **Ruling**:
   - `import` refuses while this machine has a catalog, saying how many marks it holds; `--replace` is the owner saying so.
   - `chive scan <dir> --adopt` takes over a catalog written for a directory that is **not on this machine**: the marks are kept, the root becomes `<dir>`, and backed-up files not restored yet stay owed (D38). While the directory the catalog describes is still here, adopting is refused — that is a second tree, and it wants a second store.
-  - One command at a time changes a store: the commands that write hold a lock, and a second one is refused rather than left to write back what it read.
+  - One command at a time changes a store: the commands that write hold a lock, and a second one is refused rather than left to write back what it read. A command that has to fetch a declaration before it can read is one of them, for that once (D49, 12-01).
   - A catalog written before the three backup states is refused with that reason, not with a parse error. There is still no reader for it.
   - An entry a declaration decided records which declaration (`declaration = "<as the owner named it>"`), so a machine that has not loaded it can say which to load. A declaration named by URL may be held at a commit, tag or branch (`<url>#<rev>`); `library fetch` does not move a pinned one. A relative path in `config.toml` is relative to `config.toml`.
   - A link whose absolute target is inside the home directory but outside the scanned tree is recorded against `{home}`.
@@ -1021,3 +1028,271 @@ name in the directory — and the check must fail.
   - **`README.md` changed alone.** Its package entry without `category`, and one word of its plan: `the_readme_shows_nothing_the_spec_s_checks_do_not_hold`.
   - **The binary changed.** One word of the `scan` summary in `src/cli.rs` ("the rest are left" to "the rest stay"), and one of the restore plan ("only if still missing" to "only if missing"): the whole suite was run for each, `chive_does_what_every_block_of_the_spec_shows` failed, and no test that existed before this ruling did. Nothing else holds those words. `category = "program"` taken off `install-package` in `src/library/builtin.toml`: that test fails on the package entry, with four older tests.
 - **Read, and not read**: every fenced block of `target-state.md` and of `README.md`, with the paragraphs on either side of each; in `target-state.md` also the opening, "Categories", "Store layout" and the whole CLI reference; `docs/lamdan/whole-repo-2026-10-06.md`, L1-f and its closing sections; the test of 11-29 as it stands on `origin/ink-farm/2026-11-29-conformance`, read from this repository's own objects. The rest of `target-state.md` and all of `why.md` but its headings and "The archive is the store" were not read for this ruling. That is the branch's reading. In this tree: this entry and its test, whole, from the branch's commit; every block of `target-state.md` and of `README.md`; in `target-state.md`, the opening, "Recipes" as far as the library, "Categories", "Catalog TOML schema", and the paragraph of "How a state is assigned during a scan" about a path the owner has spoken for; in `why.md`, the two sections for D45 and D46; `docs/PLAN-2026-12-01.md`, whole. Nothing was run on Linux, or as root.
+
+## Decided 12-01, the five disagreements of the plan's item 6, under the owner's instruction to settle the next item
+
+After D45 the open list ("Still open after 11-29") read: versions, Scale, D1,
+D2, D12 and #42. The owner's instruction, later on 12-01, was: *"find the next
+item not settled and settle it in this turn, the way D4 and D46 were: the
+ruling written into decisions.md in the project own voice, the code agreeing,
+and the test that fails if the ruling were reversed. Do not audit the done
+marks and do not re-read the whole spec."* No answer was named. D47–D51 are
+therefore **ruled by delegation**, like D3, D4, D7, D32–D46: made by the agent
+that did the work, on that instruction, and the owner's to reverse.
+
+**What the next item was.** The tree this was done in was `main` at `8a5f88d`,
+which did not have D45: by the plan, #61 was next. Its settlement was one
+commit ahead, on the branch `ink-mac/2026-12-01-d45-spec-blocks` (`d92c8b6`),
+and `main` was moved forward to it. That is not this work and was not audited
+again. It was checked as far as taking it needs: the suite was green on it,
+200 and 197; a count changed in the `clean` block of `target-state.md` failed
+three tests of `every_block_the_spec_shows_is_held_to_the_binary_tests`, and
+the words `Would remove` changed in the binary failed two of them and four
+older tests.
+
+**Why item 6 is next after it.** `docs/PLAN-2026-12-01.md` has item 5 before
+it: the manager rows run against the real tools. That is a measurement on
+Linux in containers, not a ruling, and this machine cannot make it. Item 6 is
+seven places where the spec and the binary disagreed and no register said so.
+D46 settled (a) and D45 settled (f). The five that were left are below, one
+ruling each. The plan gave them no numbers, because a number makes a thing
+the owner's; they have numbers now, so that the owner can write "read" or
+"reversed" beside each. The plan said the owner is asked before (b) and (c),
+which change an exit code and a refusal, and rules (e) and (g). The
+instruction above is that asking, and its answer was to settle them.
+
+**What the plan had wrong.** It said of (d) that `status`, `holes` and `stats`
+clone a git declaration into the store without the lock, and that this was
+read in the code and not run. Those three commands do not load the library at
+all. Two others do: `chive library show` and `chive restore --dry-run`. Run
+on the binary, both wrote a checkout into a store another chive held. D49 is
+about those two.
+
+### D47 — A question nobody answers is not a no (ruled by delegation 12-01; (b) of the plan's item 6)
+
+**The ruling.** chive asks four questions. A yes does what was asked. A no is
+a decision: what the question was about does not happen, and the command
+exits 0 unless something else was left undone. Standard input that ends
+without a word is nobody. Then what the question was about does not happen
+either, the command says that nobody answered and names the flag that answers
+ahead of time, and it does not exit 0.
+
+| The question | Who asks it | A yes | A no | Nobody there |
+|---|---|---|---|---|
+| `Remove … file(s)? [y/N]` | `chive clean` | done, exit 0 | not done, exit 0 | not done, exit 3 |
+| `Apply this plan? [y/N]` | `chive restore` | done, exit 0 | not done, exit 0 | not done, exit 3 |
+| `Also run the … shell command this archive brings with it? [y/N]` | `chive restore --from <file>`, after a yes to the plan | done, exit 0 | not done, exit 3 | not done, exit 3 |
+| `Import it? [y/N]` | `chive import --from <file>`, of a catalog that carries shell text | done, exit 0 | not done, exit 0 | not done, exit 3 |
+
+"Done" is what the question asked about: the file removed, the file rebuilt,
+the file the shell text rebuilds, the catalog made this machine's.
+
+`each_question_comes_to_what_the_register_says_for_a_yes_a_no_and_nobody`
+reads this table out of this file and holds every cell to the binary: for
+each row it builds a machine on which chive is about to ask that question,
+types the answer, and looks at the exit code and at the file. A row the test
+has no machine for fails it, and so does a machine it has that the table
+lacks. `nobody_is_never_a_yes_and_never_a_success`, beside it, does not read
+this file: it holds the binary to the same twelve cells as they are written
+in the test. `chive_asks_no_question_this_file_does_not_put` counts the
+questions in `src/cli.rs`, so a fifth one fails until it has a row.
+
+- **Found**, on the real binary:
+  - **`chive clean` with nobody there exited 0.** With one removable file and standard input at its end it printed `Remove 1 file(s)? [y/N] nothing removed`. A script could not tell an owner who said no from a job that asked nobody and cleaned nothing. `restore` and `import` have exited 3 in the same place since D39.
+  - **A test held the 0.** `clean_asks_first_and_removes_only_what_is_not_needed` in `tests/cli_tests.rs` ran `clean` under the comment "Nobody is at the terminal to say yes" and required success.
+  - **The second question of `restore --from` took silence for a no without a word.** The exit was 3 either way, since the file was not rebuilt, and nothing said that the shell text had been left out because nobody was there.
+  - **One sentence named one flag.** `nobody answered … Pass --yes` was written for `restore` and `import`. `clean` has no `--yes`.
+- **The question**: D39 says "A plan nobody answers (no terminal) exits 3, not 0. An explicit 'no' is still 0." D10 says `clean` requires confirmation. Is the list `clean` shows a plan in D39's sense?
+- **Ruling**: the paragraph and the table above.
+  - **It is.** D39's sentence is about being asked, not about `restore`. Every question chive puts is answered three ways, by one function (`ask` in `src/cli.rs`). `confirm`, which folded a no and nobody into one, is gone.
+  - **Nobody is the end of standard input**: no terminal, `/dev/null`, a pipe that closes, the end-of-file key. chive does not ask whether there is a terminal. It reads, so `yes | chive clean` is an answer.
+  - **An empty line is a no.** The question offers it: `[y/N]`.
+  - **The flag that is named is the one that works there**: `--force` for `clean`, `--yes` for `restore` and `import`, `--run-commands` for the shell text.
+  - **The shell text's own question comes after a yes to the plan.** If nobody answers it, the rest of the plan runs, because the owner said yes to that; the shell text does not, and the command says why. The exit is 3, as after a no: a file the archive holds was not rebuilt.
+- **Why not leave `clean` at 0**, since nothing was removed and nothing was lost: the exit code is the claim "what I asked for happened, or I decided against it". Neither is true. `why.md`, "Failure is visible in the exit status", already says `clean` obeys the rule `restore` does.
+- **Why not make a no exit 3 as well**: D39 kept a no at 0, and the reason holds. Someone looked at the list and decided.
+- **What it costs**:
+  - **A script that ran `chive clean` with no `--force` and read 0 now reads 3.** It was removing nothing.
+  - `chive clean < /dev/null` was a way to see the list. `chive clean --dry-run` is that way.
+- **Not built**: `--yes` for `clean` (D10 named the flag `--force`); asking whether standard input is a terminal.
+- **Reversing it**: the three arms for nobody in `cmd_clean`, `cmd_restore` and `cmd_import` in `src/cli.rs`, and the one for the shell text; `tests/a_question_nobody_answers_is_not_a_no_tests.rs`, which states the ruling itself; `clean_asks_first_and_removes_only_what_is_not_needed` in `tests/cli_tests.rs`; "A question nobody answers" under "Applying" in `target-state.md`, with the sentence under `chive clean` that points at it; "A question nobody answers is not a no" in `why.md`; the sentence in `README.md` under "Cleaning"; the two sentences under D10 and D39 here that point at this entry; this entry.
+- **Checked by building the reversal**: four were built, each alone, and the whole suite run.
+  - `clean` as it was, `nothing removed` and 0: both tests of the table, `an_unanswered_question_names_the_flag_that_answers_it`, and the older test in `cli_tests`.
+  - `restore` exiting 0 when nobody answers: the same three, and two older tests, among them `a_plan_nobody_answers_is_not_a_success`.
+  - `import` exiting 0 when nobody answers: the same three, and `importing_shows_the_shell_text_a_catalog_carries_and_asks`.
+  - Silence at the shell text's question taken for a yes: both tests of the table.
+- **Read, and not read**: in `target-state.md`, "States and `clean`", "Restore" from the plan to "A file already in the way", and the CLI reference for `clean`. No block there shows a question or its answer, and none was added; in `why.md`, "Failure is visible in the exit status", "Clean semantics" and "Commands run where a person can see and answer them". D10, D39 and D40 here.
+
+### D48 — A home reached through a link is still home (ruled by delegation 12-01; (c) of the plan's item 6)
+
+**The ruling.** Whether a catalog's root is outside your home (D25) is asked
+of two places, not of two spellings. `$HOME` and the root are each resolved as
+far as they exist on this machine, and then compared.
+
+| `$HOME` | The catalog's root is | The root is |
+|---|---|---|
+| names the home directory | the home directory | inside your home |
+| names the home directory | a folder in it | inside your home |
+| names the home directory | a folder in it that is not there | inside your home |
+| names the home directory | a directory beside it | outside your home |
+| names the home directory | a link in it to a directory beside it | outside your home |
+| is a link to the home directory | the home directory | inside your home |
+| is a link to the home directory | a folder in it | inside your home |
+| is a link to the home directory | the link | inside your home |
+| is a link to the home directory | a folder under the link | inside your home |
+| is a link to the home directory | a folder under the link that is not there | inside your home |
+| is a link to the home directory | a directory beside it | outside your home |
+
+`a_root_is_inside_the_home_exactly_where_the_register_says` reads this table
+out of this file and holds every row to the binary. For each row it builds
+the machine and imports a catalog with that root twice: under `home-only`,
+which refuses a root outside the home, and under `warn`, which names one. The
+two must agree with each other and with the row.
+`a_root_is_judged_by_where_it_is_and_not_by_how_it_is_spelled`, beside it,
+does not read this file.
+
+- **Found**, on the real binary:
+  - **A home reached through a link was outside itself.** A scan records the root with its links resolved (D36). `$HOME` was compared as it is spelled. Where `$HOME` is a link, `restore --from` the owner's own catalog was refused under `home-only`, exit 3, as `outside your home`; `import` asks the same function. A home under `/tmp` or `/var` on macOS is one, and so is `/home` where it is a link to `/var/home`.
+  - **The other way round, a link in the home that leads out of it was inside.** A root spelled `~/mnt`, where `mnt` is a link to a directory elsewhere, was accepted without a word under `warn` and under `home-only`. `restore` then resolves the root and writes where the link leads.
+- **The question**: D25 says "outside your home". Outside which, the path as written or the place?
+- **Ruling**: the place. `why.md` already says it of every other containment check: "Containment is about the filesystem, not the spelling", and "Both sides are resolved the same way". `root_in_scope` in `src/catalog/mod.rs` was the one check that compared spellings.
+  - **Resolved as far as it exists.** A catalog from another machine names a root that is not here. The part of it that is here is resolved, the rest has its `..` folded as text, and the result is resolved once more. `/home/u/../etc` is still outside `/home/u` (#47).
+  - **The message names `$HOME` as the owner spells it.**
+- **Why not accept a root that is inside by either reading**: the link that leads out of the home would stay inside, and that is the case D25 exists for.
+- **What it costs**: **a root that is a link out of the home is now named under `warn` and refused under `home-only`.** That is a refusal that was not there. It is the one D25 promised.
+- **Not built**: anything for Windows. The tests are for a system with links.
+- **Reversing it**: the one line in `root_in_scope` that says what a place is; `tests/a_home_reached_through_a_link_is_still_home_tests.rs`, which states the ruling itself; the last sentences of "Path containment" in `target-state.md`; the paragraph on "outside your home" in "Containment is about the filesystem, not the spelling" in `why.md`; the correction under D25 here; this entry.
+- **Checked by building the reversal**: with the two compared as they are spelled, as before, all three tests of that file fail, the table's on the row "a link in it to a directory beside it". No test that existed before this ruling failed.
+- **Read, and not read**: in `target-state.md`, "Path containment" and "Policies (config.toml)"; in `why.md`, "Path containment" and "Containment is about the filesystem, not the spelling". D25 and D36 here.
+
+### D49 — A command that has to fetch a declaration holds the store while it does (ruled by delegation 12-01; (d) of the plan's item 6)
+
+**The ruling.** One command at a time changes a store (D41). A command that
+only reads takes no lock and is answered while another chive is at work. A
+git declaration that has not been fetched yet is cloned into the store the
+first time any command needs it (D29), and that clone is a change to the
+store: the command that makes it takes the lock first and keeps it until it
+ends, whichever command it is. While another chive holds the store it is
+refused, and writes nothing.
+
+| The command | What it writes into the store | While another chive holds the store it is |
+|---|---|---|
+| `chive status` | nothing | answered |
+| `chive holes` | nothing | answered |
+| `chive stats` | nothing | answered |
+| `chive config show` | nothing | answered |
+| `chive clean --dry-run` | nothing | answered |
+| `chive export --to <a file outside the store>` | nothing | answered |
+| `chive library show`, every declaration fetched | nothing | answered |
+| `chive library show`, a git declaration not fetched yet | the checkout | refused |
+| `chive restore --dry-run`, every declaration fetched | nothing | answered |
+| `chive restore --dry-run`, a git declaration not fetched yet | the checkout | refused |
+
+Every other command writes the catalog or the settings and has held the lock
+since D41. `a_command_waits_for_the_store_exactly_when_the_register_says`
+reads this table out of this file and holds every row to the binary: it runs
+the command while the test holds the store's lock, requires that nothing in
+the store changed, lets go, runs it again, and looks at what is new in the
+store. `a_command_that_must_fetch_a_declaration_waits_and_one_that_only_reads_does_not`,
+beside it, does not read this file.
+`the_commands_that_take_no_lock_of_their_own_are_the_ones_listed_here` reads
+the list of them in `run` in `src/cli.rs`, so an eighth fails until it has a
+row.
+
+- **Found**, on the real binary: with a git declaration named in `config.toml` and not fetched, `chive library show` and `chive restore --dry-run` each cloned it into `<store>/declarations/` while another chive held the store's lock, exit 0. Two of them at once would clone into one directory; that was not run. The plan named three other commands, which do not load the library (above).
+- **The question**: D41 says "the commands that write hold a lock". D29 says a declaration is cloned at first need. A command that reads, at first need, writes. Which ruling gives way?
+- **Ruling**: neither. The lock goes with the write, not with the command's name.
+  - **One place decides.** `App::library` in `src/app.rs` is the only way a command gets a library. It asks `any_unfetched` in `src/library/source.rs`, and takes the lock if a clone is coming. A command added later cannot forget.
+  - **`run` takes the lock through the same function** (`App::hold_store`) for the commands that always write, so a command holds it once however it came to need it.
+  - **Once every declaration is fetched, the two commands read and are answered** beside a scan, as before.
+- **Why not have a command that reads refuse to clone**, and say `chive library fetch`: on a new machine the store arrives without its checkouts (D4: they are chive's working files, and any machine fetches them again). `chive restore --dry-run` is the first thing an owner runs there, and it would be refused until they ran a command they have never needed. `target-state.md` says "cloned the first time it is needed".
+- **What it costs**: `chive library show` and `chive restore --dry-run` can now be refused with `another chive is at work`, once, on a machine that has not fetched a declaration yet.
+- **Found and not ruled**: a clone that is interrupted leaves a directory without `.git`, and the next command clones into it. Whether git accepts that directory was not tried.
+- **Not built**: a lock on Windows (`target-state.md` says there is none).
+- **Reversing it**: the three lines in `App::library`, with `App::hold_store` and `any_unfetched`; `tests/whoever_writes_into_the_store_holds_its_lock_tests.rs`, which states the ruling itself; the bullet under "The catalog follows its owner (D41)" in `target-state.md` and the sentence under "Declarations (D29)"; "Whoever clones it holds the store" in `why.md`, under "A declaration outranks a guess"; the sentence under D41 here; this entry.
+- **Checked by building the reversal**: with the three lines taken out of `App::library`, both tests of the table fail on the row "`chive library show`, a git declaration not fetched yet": the store had a checkout in it that was not there before, while the test held the lock. No test that existed before this ruling failed.
+- **Read, and not read**: in `target-state.md`, the opening of "Declarations (D29)", "The catalog follows its owner (D41)", "The archive" and the CLI reference for `library`; in `why.md`, "A declaration outranks a guess (D29)" and "The catalog follows its owner (D41)". D29 and D41 here.
+
+### D50 — The extension is one thing, to a category and to a rule (ruled by delegation 12-01; (g) of the plan's item 6)
+
+**The ruling.** "The extension" is what follows the last dot inside a file's
+own name, in lower case. The dot a name begins with is part of the name. A
+name with no other dot has no extension, and neither has a name that ends in
+its dot. A category is read from it (D7), and a rule is shown it as the fact
+`extension` (D21): the same word for the same file, and `""` in a rule where
+there is none.
+
+| The file | Its extension | Its category |
+|---|---|---|
+| `Documents/notes.md` | `md` | `document` |
+| `Music/SONG.MP3` | `mp3` | `audio` |
+| `Downloads/APP.APK` | `apk` | none |
+| `README` | none | none |
+| `.bashrc` | none | none |
+| `.env` | none | none |
+| `prod.env` | `env` | `config` |
+| `.tmux.conf` | `conf` | `config` |
+| `proj.d/README` | none | none |
+| `proj.d/notes.md` | `md` | `document` |
+| `backup.tar.gz` | `gz` | `archive` |
+| `notes.` | none | none |
+
+`a_rule_and_a_category_read_the_extension_the_register_says` reads this table
+out of this file and holds every row to the binary. For each file it scans a
+home with one rule, which speaks only for files whose `extension` is the word
+in the row, and requires that the rule decided the file; then it scans the
+file with no rule and reads its category from the catalog.
+`the_extension_is_what_follows_the_last_dot_inside_the_name`, beside it, does
+not read this file.
+
+- **Found**, on the real binary:
+  - **A rule was shown a folder's name.** For `proj.d/README` the fact `extension` was `d/readme`: the rule's reading took what follows the last dot of the whole path.
+  - **A rule was shown a dot-file's name.** `.bashrc` had the extension `bashrc` and `.env` had `env`, where D7 says of the same files that they have none.
+  - `target-state.md` defines the extension once, under "Categories", and lists it among the facts a rule sees without another definition. Two functions read it, in `src/model/category.rs` and in `src/rules.rs`.
+- **The question**: D7 and D21 each say "the extension". One reading or two?
+- **Ruling**: one, and it is D7's, which the spec already states. `extension` in `src/model/category.rs` is the one function; `classify` and `facts_for` both ask it.
+  - **A compound is still read by its last part.** `backup.tar.gz` has the extension `gz` to a rule. That it is an archive as a whole is D8, and is the category's business.
+  - **A name that ends in its dot has no extension.** `classify` used to read `a.b.` as `b`.
+- **Why not give a rule the dot-file's name**, so that `extension == "bashrc"` keeps working: a rule has `path` for that, and `path.ends_with(".bashrc")` says what is meant. Two readings of one word in one document is what this item was.
+- **What it costs**: **a rule that tested `extension` against a dot-file's name, or against text with a `/` in it, no longer matches.** The file is decided again at the next scan, by the next rule or by chive. No rule in this repository does.
+- **Not built**: a fact for the whole compound (`tar.gz`).
+- **Reversing it**: `extension` in `src/model/category.rs`, with the lines of `classify` and of `facts_for` in `src/rules.rs` that ask it; `tests/the_extension_is_one_thing_to_a_category_and_to_a_rule_tests.rs`, which states the ruling itself; the paragraph on the extension under "Categories" in `target-state.md` and the sentence after the facts under "Rules"; the paragraph on `extension` in "Rules are the owner's policy, in a sandboxed language" in `why.md`; this entry.
+- **Checked by building the reversal**: with `facts_for` reading what follows the last dot of the path, as before, all three tests of that file fail: the table's on `.bashrc`, and `a_rule_is_not_shown_a_folders_name_or_a_dot_files_name_as_an_extension` on `proj.d/README`, where a rule was shown `d/readme`. No test that existed before this ruling failed.
+- **Read, and not read**: in `target-state.md`, "Rules" and "Categories"; in `why.md`, "Rules are the owner's policy, in a sandboxed language" and "Categories as extension lists". D7, D8 and D21 here.
+
+### D51 — Nothing freezes what chive guessed (ruled by delegation 12-01; (e) of the plan's item 6)
+
+**The ruling.** Whether a decision holds across a scan follows from who made
+it, and no setting changes that. The owner's word holds until the owner takes
+it back, whether it was said with a mark, a rule or a declaration. What chive
+decided by itself is decided again from the evidence at every scan.
+
+| Who decided | When the evidence changes | When they take it back |
+|---|---|---|
+| the owner, with a mark | it holds | decided again |
+| a rule | it holds | decided again |
+| a declaration | it holds | decided again |
+| chive, by itself | decided again | nothing to take back |
+
+`a_decision_holds_or_is_made_again_exactly_as_the_register_says` reads this
+table out of this file and holds every row to the binary. Each row is a link
+that leads nowhere, decided by the one the row names. The link is then
+repaired, which is evidence chive's own guess would follow, and the home is
+scanned; then the mark is taken back, the rule removed or the declaration no
+longer loaded, and it is scanned again.
+`the_owners_word_holds_and_chives_own_guess_is_made_again`, beside it, does
+not read this file. `no_setting_makes_a_guess_of_chives_stand` names six
+spellings of such a setting and requires each to be refused as unknown.
+
+- **Found**: D22 said "stickiness is a per-verdict setting, defaulted per origin", and "Sticky-inferred is configurable and is a footgun … its hazard is recorded in `why.md` next to the rule". There is no such setting: `config.toml` refuses any key it does not know. `why.md` records no such hazard. It says the opposite, under "Owner decisions hold; chive's own are decided again": if chive's own decisions were held, `clean` would delete a link the owner had just repaired. The binary agreed with `why.md` and `target-state.md`, and D22's sentence agreed with nothing.
+- **The question**: is the setting missing, or is the sentence wrong?
+- **Ruling**: the sentence was wrong, and it is gone from D22. The table there now says what follows from each origin, not what it defaults to.
+  - **A guess that nothing may revise is a guess nothing may correct.** D22 said so itself, of the setting it then allowed. D19 and D33 stand on the retraction: `clean` removes a dead link only if it is still dead when `clean` runs.
+  - **An owner who wants a subtree to stay as it is has a word for it**: a mark on the folder (D35). It is in the catalog, it says who decided, and `unmark` takes it back.
+- **Why not build the setting**: it would be a second way to say what a mark says, kept in `config.toml`, which stays behind on the old machine (D20's reason for keeping marks out of it). Not built, not measured.
+- **What it costs**: nothing the binary did changes. D22 reads differently.
+- **Reversing it**: a key in `Config` in `src/config.rs` and the place in `App::scan` or in `decide` in `src/scan.rs` that would honour it; `tests/nothing_freezes_what_chive_guessed_tests.rs`, which states the ruling itself; D22's ruling here; the paragraph under the table of "Who may put a file in a state" in `target-state.md`; the last paragraph of "Owner decisions hold; chive's own are decided again" in `why.md`; this entry.
+- **Checked by building the reversal**: two were built, each alone, and the whole suite run.
+  - A guess of chive's kept from the last catalog whenever chive would decide the file again: both tests of the table fail on the row "chive, by itself", and four older tests with them, among them `a_dead_link_that_is_repaired_is_backed_up_again_at_the_next_scan`.
+  - `sticky_inferred` added to `[policy.catalog]`: `no_setting_makes_a_guess_of_chives_stand` fails, and nothing else.
+- **Read, and not read**: in `target-state.md`, "Who may put a file in a state" and the paragraph on a rule's decision under "Rules"; in `why.md`, "Owner decisions hold; chive's own are decided again". D19, D20, D22, D33 and D35 here. `target-state.md` named no such setting. It now says in one sentence that there is none.

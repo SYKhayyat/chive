@@ -85,6 +85,18 @@ impl Declaration {
     }
 }
 
+fn is_fetched(checkout: &Path) -> bool {
+    checkout.join(".git").exists()
+}
+
+/// Whether [`load`] would have to clone a git declaration into the store.
+pub fn any_unfetched(store: &Store, declarations: &[String]) -> bool {
+    declarations.iter().any(|named| {
+        matches!(Declaration::parse(named), Declaration::Git { .. })
+            && !is_fetched(&Declaration::checkout_dir(store, named))
+    })
+}
+
 /// Build the library this machine uses.
 ///
 /// A declaration that cannot be read is an error, never skipped: its rows would
@@ -103,7 +115,7 @@ pub fn load(store: &Store, declarations: &[String], runner: &dyn Runner) -> Resu
                 // Keyed by the name as written, so the same repository held
                 // at two commits is two checkouts.
                 let dir = Declaration::checkout_dir(store, named);
-                if !dir.join(".git").exists() {
+                if !is_fetched(&dir) {
                     clone(runner, &url, rev.as_deref(), &dir)?;
                 }
                 dir.join(DECLARATION_FILE)
@@ -129,7 +141,7 @@ pub fn fetch(store: &Store, declarations: &[String], runner: &dyn Runner) -> Res
             continue;
         };
         let dir = Declaration::checkout_dir(store, named);
-        if !dir.join(".git").exists() {
+        if !is_fetched(&dir) {
             clone(runner, &url, rev.as_deref(), &dir)?;
             done.push(format!("fetched {named}"));
             continue;

@@ -69,6 +69,18 @@ test that fails on the commit before it; the decisions are D32–D42 in
 - [x] **A home scan recorded no system packages (D42).** Managers are asked what was installed on purpose (`list`); the catalog records it as `[[packages]]`; `restore` installs what the machine lacks. A manager that cannot list is named. **Every `list` row is unverified against its tool**, `brew leaves` included: the Homebrew on the machine this was written on belongs to another user.
 - [ ] **Scale.** 104 MB and 2.8 s per `mark` at 237,673 files (release build). Measured, recorded in `why.md`, not acted on: the fix changes the one store (D9).
 
+## 12-01 — five places the spec and the binary disagreed (D47–D51)
+
+Item 6 of `docs/PLAN-2026-12-01.md`. None had an issue or a place in the
+register. Ruled by delegation, each with a table in `decisions.md` that a
+test reads.
+
+- [x] **`clean` exited 0 when nobody answered its question (D47).** It exits 3, like `restore` and `import`, and names `--force`. Silence at the shell text's question says so.
+- [x] **A home reached through a link was "outside your home" (D48).** `$HOME` and the root are both resolved. A link in the home that leads out of it is outside.
+- [x] **`library show` and `restore --dry-run` cloned a declaration into a store another chive held (D49).** Whoever has to fetch one holds the lock.
+- [x] **A rule was shown `d/readme` as the extension of `proj.d/README` (D50).** A rule and a category ask one function.
+- [x] **D22 promised a setting that freezes chive's guesses (D51).** There is none and there will be none; D22 is corrected.
+
 ## Phase 0 — Framing (RULED 10-06)
 - [x] #40 chive is the home.nix you never wrote: an imperative NixOS, read back from the machine. The archive is the product; cleaning is a side benefit. — **RULED 10-06 as D18.** Lands first so #38/#39/#41/#42 cite it instead of re-deriving it. Evidence of misallocated attention: D10 ruled a `clean` confirmation prompt while the archive's own headline flow stayed broken (#35); D14 designed the status model around `clean`; `stats` leads with percentages instead of holes. Consequence now in the spec: `holes` is the primary read path, `stats` leads with the hole count.
 

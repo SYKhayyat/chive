@@ -262,7 +262,9 @@ chive clean              # confirm, then remove them
 ```
 
 `clean` only ever touches files you marked `not-needed --removable` (or that a
-rule of yours called removable), and symlinks that still point at nothing.
+rule of yours called removable), and symlinks that still point at nothing. It
+asks first. In a script, where nobody can answer, it removes nothing and exits
+3; `chive clean --force` does not ask.
 
 ## Settings
 

@@ -215,7 +215,7 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
         }
     };
     let app = App::new(Store::resolve(cli.config_dir), cli.declare);
-    let _held = match &cli.command {
+    let writes = match &cli.command {
         Command::Status { .. }
         | Command::Holes { .. }
         | Command::Stats
@@ -226,11 +226,14 @@ pub fn run(argv: impl IntoIterator<Item = String>) -> Result<i32> {
             sub: ConfigCmd::Show,
         }
         | Command::Restore { dry_run: true, .. }
-        | Command::Clean { dry_run: true, .. } => None,
+        | Command::Clean { dry_run: true, .. } => false,
         // Without `--to`, an export rewrites the store's own catalog.
-        Command::Export { to: Some(to) } if !app.store.holds(to) => None,
-        _ => Some(app.store.lock()?),
+        Command::Export { to: Some(to) } if !app.store.holds(to) => false,
+        _ => true,
     };
+    if writes {
+        app.hold_store()?;
+    }
     match cli.command {
         Command::Scan {
             path,
@@ -1093,14 +1096,24 @@ fn cmd_restore(
                 println!("nothing was run");
                 return Ok(0);
             }
-            Answer::None => return Err(nobody_answered("nothing was run")),
+            Answer::None => return Err(nobody_answered("nothing was run", "--yes")),
         }
         if needs_its_own_yes {
-            run_shell_text = ask(&format!(
+            run_shell_text = match ask(&format!(
                 "Also run the {} shell {} this archive brings with it? [y/N] ",
                 thousands(shell_text),
                 plural(shell_text, "command", "commands")
-            )) == Answer::Yes;
+            )) {
+                Answer::Yes => true,
+                Answer::No => false,
+                Answer::None => {
+                    eprintln!(
+                        "nobody answered, so the shell text is not run. Pass --run-commands \
+                         to run it without being asked"
+                    );
+                    false
+                }
+            };
         }
         // The answer may have taken a while. What runs must be what was shown.
         if make_plan(true) != shown_plan {
@@ -1141,9 +1154,9 @@ fn cmd_restore(
     Ok(if failed { 1 } else { unfinished })
 }
 
-fn nobody_answered(so: &str) -> Error {
+fn nobody_answered(so: &str, flag: &str) -> Error {
     Error::Refused(format!(
-        "nobody answered, so {so}. Pass --yes to go ahead without being asked"
+        "nobody answered, so {so}. Pass {flag} to go ahead without being asked"
     ))
 }
 
@@ -1376,9 +1389,13 @@ fn cmd_clean(app: &App, dry_run: bool, force: bool) -> Result<i32> {
     let library = app.library(&config)?;
     if !force {
         list(&plan);
-        if !confirm(&format!("Remove {} file(s)? [y/N] ", plan.remove.len())) {
-            println!("nothing removed");
-            return Ok(0);
+        match ask(&format!("Remove {} file(s)? [y/N] ", plan.remove.len())) {
+            Answer::Yes => {}
+            Answer::No => {
+                println!("nothing removed");
+                return Ok(0);
+            }
+            Answer::None => return Err(nobody_answered("nothing was removed", "--force")),
         }
     }
     let cleaned = app.clean(&catalog, &library, &plan)?;
@@ -1629,7 +1646,7 @@ fn cmd_import(app: &App, from: Option<PathBuf>, replace: bool, yes: bool) -> Res
                     println!("nothing was imported");
                     return Ok(0);
                 }
-                Answer::None => return Err(nobody_answered("nothing was imported")),
+                Answer::None => return Err(nobody_answered("nothing was imported", "--yes")),
             }
         }
     }
@@ -1676,10 +1693,6 @@ fn ask(prompt: &str) -> Answer {
             _ => Answer::No,
         },
     }
-}
-
-fn confirm(prompt: &str) -> bool {
-    ask(prompt) == Answer::Yes
 }
 
 /// A command as a person would type it. For reading only: what runs is the
