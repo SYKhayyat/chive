@@ -1,6 +1,7 @@
 //! D45: what `docs/spec/target-state.md` shows in a fenced block is what chive
 //! does. Every block of that document is listed in [`HELD`] with the check
-//! that holds the real binary to it, on a machine built here.
+//! that holds the real binary to it, on a machine built here. Two blocks show
+//! what a second machine printed, and are held as a [`Record`] is.
 
 #![cfg(unix)]
 
@@ -334,14 +335,14 @@ fn chive_does_what_every_block_of_the_spec_shows() {
     );
 }
 
-/// The two blocks that are a Mac's: see [`restore_plans`].
-const A_MAC_S: [&str; 2] = ["Restore plan: into /home/new", "running: git clone"];
+fn another_letter(c: char) -> char {
+    if c == 'x' { 'y' } else { 'x' }
+}
 
 /// A block with one thing in it changed, of the kind every check must
 /// notice: a letter of what is printed, the command of a command line, the
 /// first key of a file, the first name in the directory.
 fn changed(shows: Shows, body: &str) -> String {
-    let other = |c: char| if c == 'x' { 'y' } else { 'x' };
     let at = match shows {
         Shows::Printed => body.rfind(|c: char| c.is_ascii_alphabetic()),
         Shows::CommandLine => body.find("chive ").and_then(|line| {
@@ -356,7 +357,7 @@ fn changed(shows: Shows, body: &str) -> String {
     }
     .unwrap_or_else(|| panic!("nothing to change in the block:\n{body}"));
     let was = body[at..].chars().next().unwrap();
-    format!("{}{}{}", &body[..at], other(was), &body[at + 1..])
+    format!("{}{}{}", &body[..at], another_letter(was), &body[at + 1..])
 }
 
 /// A check that noticed nothing would hold nothing, and every other test of
@@ -366,9 +367,6 @@ fn changed(shows: Shows, body: &str) -> String {
 fn no_block_can_change_without_its_check_failing() {
     let mut unnoticed = Vec::new();
     for (body, held) in every_block_with_what_holds_it() {
-        if !cfg!(target_os = "macos") && A_MAC_S.contains(&held.starts) {
-            continue;
-        }
         let other = changed(held.shows, &body);
         if catch_unwind(AssertUnwindSafe(|| (held.by)(&other))).is_ok() {
             unnoticed.push(format!("{}\n--- passed as ---\n{other}", held.starts));
@@ -734,35 +732,267 @@ fn restore_on_a_new_machine(name: &str, extra: &[&str], exits: i32) -> (Env, Str
     (fresh, printed)
 }
 
-// The plan and the run the document shows are a Mac's: the package is refused
-// for want of `brew`, and `cp` words its failure the BSD way. Another system
-// names its own manager there, so these two blocks are held on macOS alone.
+// ---- the two blocks that are a record ---------------------------------------
+
+/// What `restore` printed, whole, on the machine the documented archive was
+/// carried to. Part of it is that machine's and no rule of chive's: which
+/// programs a refused recipe wants is the system's, and what a failed command
+/// says is the command's. So no other kind of machine prints the plan and the
+/// run to the byte. The document is held to the file, on every machine, and
+/// [`chive_prints_what_each_record_holds`] holds chive to it.
+struct Record {
+    file: &'static str,
+    extra: &'static [&'static str],
+    exits: i32,
+    /// What the restore leaves in the new home.
+    leaves: &'static [(&'static str, &'static str)],
+}
+
+const THE_PLAN: Record = Record {
+    file: "restore_dry_run.txt",
+    extra: &["--dry-run"],
+    exits: 3,
+    leaves: &[],
+};
+
+const THE_RUN: Record = Record {
+    file: "restore_yes_run_commands.txt",
+    extra: &["--yes", "--run-commands"],
+    exits: 1,
+    leaves: &[
+        ("dotfiles/emacs/init.el", ";; init\n"),
+        (".zshrc", "# zshrc\n"),
+    ],
+};
+
+const RECORDS: [&Record; 2] = [&THE_PLAN, &THE_RUN];
+
+/// The system the records were taken on.
+const RECORDED_ON: &str = "macos";
+
+/// Set on a machine of that system to take the records again:
+/// `CHIVE_RECORD=1 cargo test chive_prints_what_each_record_holds`.
+const TAKE_THE_RECORDS_AGAIN: &str = "CHIVE_RECORD";
+
+/// What chive printed on one machine, and what the thesis's command says
+/// there when it is run without chive.
+#[derive(Clone)]
+struct Printed {
+    text: String,
+    the_command_said: String,
+}
+
+impl Record {
+    fn rel(&self) -> String {
+        format!("tests/recorded/{}", self.file)
+    }
+
+    fn text(&self) -> String {
+        document(&self.rel())
+    }
+
+    fn printed_here(&self) -> Printed {
+        let name = format!("spec_{}", self.file.trim_end_matches(".txt"));
+        let (fresh, text) = restore_on_a_new_machine(&name, self.extra, self.exits);
+        for (file, holds) in self.leaves {
+            assert_eq!(fresh.read(file), *holds, "{file}");
+        }
+        let home = fresh.home.to_str().unwrap();
+        let thesis = THESIS_COMMAND.replace("{dest}", &format!("{home}/Documents/thesis.pdf"));
+        let said = fresh.tool("sh").args(["-c", &thesis]).output().unwrap();
+        assert!(
+            !said.status.success(),
+            "`{thesis}` worked here, and on the documented machine nothing is at /mnt/nas"
+        );
+        Printed {
+            text,
+            the_command_said: String::from_utf8_lossy(&said.stderr)
+                .trim()
+                .replace(home, "/home/new"),
+        }
+    }
+
+    fn take(&self, printed: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(self.rel());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Another test may be reading the record while this one writes it.
+        let whole = path.with_extension("taken");
+        std::fs::write(&whole, printed).unwrap();
+        std::fs::rename(&whole, &path).unwrap();
+    }
+}
+
+fn assert_is_the_record(record: &Record, shown: &str) {
+    let recorded = record.text();
+    assert!(
+        shown.trim_end() == recorded.trim_end(),
+        "target-state.md does not show what {} holds. The record is what chive printed, \
+         and the document follows it.\n\n--- the spec ---\n{shown}\n\n--- the record ---\n\
+         {recorded}\n",
+        record.rel()
+    );
+}
 
 fn restore_plans(shown: &str) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let (_fresh, printed) = restore_on_a_new_machine("spec_plan", &["--dry-run"], 3);
-    assert_prints("chive restore --dry-run", &printed, shown);
+    assert_is_the_record(&THE_PLAN, shown);
 }
 
 fn restore_runs(shown: &str) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let (fresh, printed) = restore_on_a_new_machine("spec_run", &["--yes", "--run-commands"], 1);
     // The plan's last paragraph says what --run-commands is for, and is not
     // printed to an owner who has passed it.
     let plan = block(&spec(), "Restore plan: into /home/new");
     let (plan, asks) = plan.rsplit_once("\n\n").unwrap();
     assert!(asks.contains("--run-commands"), "{asks}");
-    assert_prints(
-        "chive restore --yes --run-commands",
-        &printed,
-        &format!("{plan}\n\n{shown}"),
-    );
-    assert_eq!(fresh.read("dotfiles/emacs/init.el"), ";; init\n");
-    assert_eq!(fresh.read(".zshrc"), "# zshrc\n");
+    assert_is_the_record(&THE_RUN, &format!("{plan}\n\n{shown}"));
+}
+
+/// The two places where a restore prints the restoring machine's words: the
+/// programs a refused recipe wants and the machine lacks, between these two,
+/// and what a command that failed said for itself, after [`SAID`].
+const WANTS: (&str, &str) = (": needs ", " not on this machine");
+const SAID: &str = " — exit code 1: ";
+
+/// `text` with other words in those two places.
+fn with_the_machine_s_words_as(text: &str, wants: &str, said: &str) -> String {
+    let lines: Vec<String> = text
+        .trim_end()
+        .lines()
+        .map(|line| {
+            let wanted = line
+                .strip_suffix(WANTS.1)
+                .and_then(|l| l.split_once(WANTS.0));
+            if let Some((chive_s, _)) = line.split_once(SAID) {
+                format!("{chive_s}{SAID}{said}")
+            } else if let Some((chive_s, _)) = wanted {
+                format!("{chive_s}{}{wants}{}", WANTS.0, WANTS.1)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn chive_s_own_words(text: &str) -> String {
+    with_the_machine_s_words_as(text, "…", "…")
+}
+
+/// How what chive printed parts from a record, if it does. Every machine is
+/// held to chive's own words, and to quoting a failed command as that command
+/// speaks there. A machine of the record's kind is held to every byte.
+fn parts_from(record: &str, printed: &Printed, of_the_record_s_kind: bool) -> Option<String> {
+    let (record, text) = (record.trim_end(), printed.text.trim_end());
+    let both = format!("--- the record ---\n{record}\n\n--- chive ---\n{text}\n");
+    if chive_s_own_words(text) != chive_s_own_words(record) {
+        return Some(format!("chive's own words are not the record's.\n\n{both}"));
+    }
+    let misquoted = text
+        .lines()
+        .filter_map(|line| line.split_once(SAID))
+        .find(|(_, said)| *said != printed.the_command_said);
+    if let Some((_, said)) = misquoted {
+        return Some(format!(
+            "chive says the command said {said:?}, and run by hand here it says {:?}",
+            printed.the_command_said
+        ));
+    }
+    if of_the_record_s_kind && text != record {
+        return Some(format!(
+            "this machine is of the record's kind and does not print it to the byte. If chive \
+             is right, take the record again ({TAKE_THE_RECORDS_AGAIN}=1) and bring \
+             target-state.md to it.\n\n{both}"
+        ));
+    }
+    None
+}
+
+#[test]
+fn chive_prints_what_each_record_holds() {
+    let this = std::env::consts::OS;
+    let mut parted = Vec::new();
+    for record in RECORDS {
+        let here = record.printed_here();
+        if std::env::var_os(TAKE_THE_RECORDS_AGAIN).is_some() {
+            assert_eq!(
+                this, RECORDED_ON,
+                "the records are what a machine of one system printed, and the document \
+                 shows that machine"
+            );
+            record.take(&here.text);
+        }
+        if let Some(how) = parts_from(&record.text(), &here, this == RECORDED_ON) {
+            parted.push(format!("{}: {how}", record.rel()));
+        }
+    }
+    assert!(parted.is_empty(), "{}", parted.join("\n\n"));
+}
+
+/// Stated here and read from nowhere: the words of the records that are the
+/// recording machine's, which a machine of another kind is not held to.
+const THE_RECORDING_MACHINE_S: [&str; 2] = [
+    "brew, which is",
+    "cp: /mnt/nas/thesis.pdf: No such file or directory",
+];
+
+/// Words a machine of another kind could put in the same two places.
+const ANOTHER_MACHINE_S: [&str; 2] = [
+    "sudo and apt-get, or brew, which are",
+    "cp: cannot stat '/mnt/nas/thesis.pdf': No such file or directory",
+];
+
+/// A record that held nothing off the recording machine would pass there for
+/// ever. So each letter of each record is changed in turn. A machine of the
+/// record's kind must part from every one; a machine of another kind from
+/// every one but the letters stated above, and from no other word.
+#[test]
+fn a_record_holds_every_machine_to_all_but_the_recording_machine_s_words() {
+    let letters = |s: &str| s.chars().filter(char::is_ascii_alphabetic).count();
+    for record in RECORDS {
+        let text = record.text();
+        let what = record.rel();
+        let as_recorded = Printed {
+            text: text.clone(),
+            the_command_said: THE_RECORDING_MACHINE_S[1].to_string(),
+        };
+        assert_eq!(parts_from(&text, &as_recorded, true), None, "{what}");
+
+        let elsewhere = Printed {
+            text: with_the_machine_s_words_as(&text, ANOTHER_MACHINE_S[0], ANOTHER_MACHINE_S[1]),
+            the_command_said: ANOTHER_MACHINE_S[1].to_string(),
+        };
+        assert_eq!(parts_from(&text, &elsewhere, false), None, "{what}");
+        assert!(parts_from(&text, &elsewhere, true).is_some(), "{what}");
+        let misquoting = Printed {
+            the_command_said: THE_RECORDING_MACHINE_S[1].to_string(),
+            ..elsewhere.clone()
+        };
+        assert_eq!(
+            parts_from(&text, &misquoting, false).is_some(),
+            text.contains(SAID),
+            "{what}"
+        );
+
+        let mut not_held_elsewhere = 0;
+        for (at, was) in text.char_indices().filter(|(_, c)| c.is_ascii_alphabetic()) {
+            let moved = format!("{}{}{}", &text[..at], another_letter(was), &text[at + 1..]);
+            assert!(
+                parts_from(&moved, &as_recorded, true).is_some(),
+                "{what}: letter {at} changed, and the recording machine still agrees"
+            );
+            if parts_from(&moved, &as_recorded, false).is_none() {
+                not_held_elsewhere += 1;
+            }
+        }
+        let stated: usize = THE_RECORDING_MACHINE_S
+            .iter()
+            .map(|words| text.matches(words).count() * letters(words))
+            .sum();
+        assert!(
+            stated > 0,
+            "{what} has none of the recording machine's words"
+        );
+        assert_eq!(not_held_elsewhere, stated, "{what}");
+    }
 }
 
 // ---- blocks that show a command line ----------------------------------------

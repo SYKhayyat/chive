@@ -962,8 +962,33 @@ word after the fence says what the block shows, and that says how it is held.
 | `toml` | a file chive reads or writes | reading it as it is written, and doing what the words beside it say. What a catalog shows of a category, and of what the owner decided, is what chive writes when asked |
 | `text` | the directory the store is | a store that holds those names and no others |
 
-`the_spec_holds_the_kinds_of_block_the_register_says_and_no_others` reads this
-table out of this file: the document has blocks of these four kinds and of no
+**Two printed blocks are a record** (the owner's word, 12-01, after the
+ruling). The restore plan and the run show the documented archive on a second
+machine, and part of what they print is that machine's and no rule of chive's:
+which programs a refused recipe wants is decided by the system, and what a
+failed command says is the command's own. So no other kind of machine prints
+those two blocks to the byte, and the test used to pass them unchecked
+anywhere but on a Mac. Now what chive really printed on the test's own machine
+is kept whole in `tests/recorded/`, one file for `restore --dry-run` and one
+for `restore --yes --run-commands`, written by the test from the binary
+(`CHIVE_RECORD=1`) and by no hand. Three things are held:
+
+| What is held | To what | Where |
+|---|---|---|
+| the block in `target-state.md` | the record, to the byte | every machine |
+| chive, in its own words, and the words of a failed command as that command speaks when the test runs it without chive | the record with the machine's words left out; the command itself | every machine |
+| chive, every byte | the record | a machine of the system the record was taken on |
+
+The machine's words are two: what stands between `needs` and `not on this
+machine`, and what follows `exit code 1:`. In the two records they are `brew,
+which is` and `cp: /mnt/nas/thesis.pdf: No such file or directory`.
+`a_record_holds_every_machine_to_all_but_the_recording_machine_s_words`
+states those two itself, changes every letter of both records in turn, and
+requires a machine of the record's kind to part from each one, and a machine
+of another kind from each one but those.
+
+`the_spec_holds_the_kinds_of_block_the_register_says_and_no_others` reads the
+first table out of this file: the document has blocks of these four kinds and of no
 other. `chive_does_what_every_block_of_the_spec_shows` runs the check for
 every block and names each one that fails. Both are in
 `tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs`, whose list
@@ -994,7 +1019,7 @@ name in the directory — and the check must fail.
 - **Ruling**: the paragraph and the table above.
   - **The words decide which side is wrong.** Where a block and the binary part company, the rule written in words says which of them moved. Where the words are silent, the document stands as its first line says, and the code is wrong. All five wrong blocks were of the first kind.
   - **A change to what chive prints is a change to `target-state.md`.** It cannot be made in the code alone any more: the suite fails until the block says the new thing. `CLAUDE.md` already makes a change a user would notice the owner's, and a change to that document the owner's. This is the same rule with a test behind it.
-  - **Printed means every byte.** The whole of what the command writes to its output is the block, less the space at its end. An excerpt cannot be held that way, so the `status` block, which showed six of the machine's eight rows, now shows the eight.
+  - **Printed means every byte.** The whole of what the command writes to its output is the block, less the space at its end. For the two restore blocks the bytes are the record's. An excerpt cannot be held that way, so the `status` block, which showed six of the machine's eight rows, now shows the eight.
   - **A command line is held in both directions.** No line shows an option its command lacks, and `the_spec_shows_every_option_every_command_takes` holds the other side: every option a command takes is on some line for it. `--config-dir` and `--declare` are said once, above the reference, and `--help` is not written down. In this tree three things were added, because a word on a line that is neither the command nor an option was held only where the line could be typed as it stood. A line whose only blank is `<path>` is typed with a file of the machine, so `needs-backup`, `not-needed`, `guess-first` and `unmark` are each given to chive. A blank that offers words, as `<backed-up|needs-backup|not-needed|guess-first>` does, may offer only words that some typed line gives that command in that place. A bare word offered in brackets, as in `chive library [show | fetch]`, is a command of its own and is asked for its help.
   - **A file is read by the binary, and then asked to do what the words say.** The two library rows are the rows `src/library/builtin.toml` ships, key for key. The declaration backs up the file it names. Each rule decides the files the paragraph beside it says it decides, and leaves the ones it says it leaves. The policies are the defaults. The catalog is read and written back key for key. Then chive is asked two things that reading a file back cannot show. Each entry's category, in the catalog and in the package entry under "Recipes", is the one chive gives: by the name, and where the name says nothing, by the recipe the entry names. And the marks the example shows, said through `mark` on a machine that has the files the example says are here, leave exactly the entries the example says the owner decided, key for key but for size and date.
   - **The directory is the store a real run leaves.** After `config init`, a scan, a library file and a declaration named by URL, the store holds what the block shows and `.lock`, which the document says is not part of the archive. The block is now fenced `text`, so that a block with no word after the fence is always something printed.
@@ -1002,7 +1027,9 @@ name in the directory — and the check must fail.
 - **Why not delete the blocks**, which is what the audit of 10-06 asked for (L1-f): it was not built. The blocks are 320 of the document's 1,369 lines, and they are the only place the catalog's layout, a library row and a whole plan are shown rather than described. Deleting them moves what chive prints into a test file, where a change to it is a change to a test and no longer a change to the canonical document, so the rule that makes it the owner's stops applying. And the audit's reason was that the blocks have no checker. Tests in ten files of this repository already read a table, a sentence or a number out of a document and hold the code to it, and two of them were written when the document turned out to be the side that was wrong (D8, D42). The checker is the project's own habit, applied to the one genre it had skipped.
 - **Why not hold them by hand once more**: it was done on 11-28, and three days later five blocks were wrong.
 - **What it costs**:
-  - **Two blocks are a Mac's.** The restore plan refuses the package "for want of `brew`", and the run shows `cp` wording its failure the BSD way. Another system names its own manager and words the failure its own way, so those two are checked on macOS and pass unchecked anywhere else. They are still counted, and still must be there.
+  - **Two blocks are a Mac's, and are held as a record** (see above). The restore plan refuses the package for want of `brew`, and the run shows `cp` wording its failure the BSD way. On another system chive is held to all of both blocks but those words, and the words themselves are held only to the record. Five reversals were built on the Mac the records were taken on. The document's plan naming another manager failed the block's check. The record wording `cp`'s failure another way failed the block's check and chive's. chive wording a line of the plan differently failed chive's check, and failed it again with the Mac counted as another kind of machine. A second system manager for macOS in the built-in library, so that the binary names other programs, passed with the Mac counted as another kind and failed with it counted as the record's. A `cp` that words its failure the GNU way did the same.
+  - **A Mac whose `cp` is not the system's fails the record.** The kind of machine is told by the system alone, and the record holds such a Mac to the system's `cp`.
+  - **The record is taken on one system.** Taking it again anywhere else is refused, since the document shows that machine. The programs another system names are held to nothing but their frame; what its `cp` says is held to its `cp`.
   - **The `scan` block needs a directory chive may not read.** Run as root, nothing is unreadable, and that block cannot be printed. Not tried.
   - **Nothing here has run on Linux.** It was written and run on macOS with Rust 1.100.
   - **Every change of wording is two edits**, the code and the block, in one commit.
@@ -1019,8 +1046,8 @@ name in the directory — and the check must fail.
   - A check of `decisions.md`'s own examples, or of `why.md`, which has no block. The tables in this register that a test reads are held by those tests.
   - The blocks of `docker/integration/README.md`.
   - Output for the commands the document shows none for: `library`, `config`, `export`, `import`, and `clean` without `--dry-run`.
-  - The Linux form of the two restore blocks.
-- **Reversing it**: `tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs` and its two lines in `tests/main.rs`; the fake `brew` in `tests/fake_tools/mod.rs`; "What a block shows" in `target-state.md` and the sentence about the machine above the CLI reference; "What the document shows, chive does" in `why.md`; this entry. The seven changes to the blocks themselves stand either way: the five that were wrong were wrong, and the other two are the whole `status` listing and the word `text` on one fence.
+  - A record of the two restore blocks taken on Linux. There chive is held to the Mac's record less the machine's words, and that has been run only on a Mac counted as another kind of machine.
+- **Reversing it**: `tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs` and its two lines in `tests/main.rs`; the two records in `tests/recorded/` and `Env::tool` in `tests/harness/mod.rs`; the fake `brew` in `tests/fake_tools/mod.rs`; "What a block shows" in `target-state.md` and the sentence about the machine above the CLI reference; "What the document shows, chive does" in `why.md`; this entry. The seven changes to the blocks themselves stand either way: the five that were wrong were wrong, and the other two are the whole `status` listing and the word `text` on one fence.
 - **Checked by building the reversal**: twenty-three were built in this tree, each alone. The branch's ten are among them and each failed as the branch says.
   - **The ruling reversed.** A block added that nothing holds, the `stats` example deleted, which is the other answer applied to one block, and the line for the `stats` block taken out of `HELD`: each fails `chive_does_what_every_block_of_the_spec_shows`, `the_spec_still_shows_its_thirty_seven_blocks` and `no_block_can_change_without_its_check_failing`. The `text` row struck from the table above: `the_spec_holds_the_kinds_of_block_the_register_says_and_no_others`. The check for the `stats` block replaced by one that looks at nothing: `no_block_can_change_without_its_check_failing`, and no other test of the suite.
   - **A block changed.** One character of the `holes` block; `--force` put on the `scan` line; a state misspelt on a line that says `<path>`; a word of the choice misspelt; `fetch` misspelt in `[show | fetch]`: each fails `chive_does_what_every_block_of_the_spec_shows`, which names the block. `--adopt` left off the `scan` line fails `the_spec_shows_every_option_every_command_takes`.

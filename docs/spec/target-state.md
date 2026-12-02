@@ -7,7 +7,11 @@ of the rules written around it, and each is held to the real binary by
 `tests/every_block_the_spec_shows_is_held_to_the_binary_tests.rs`, on a machine
 that test builds: a block with no word after the fence is what a command
 prints, to the byte; a `bash` block is a command line chive accepts; a `toml`
-block is a file chive reads or writes; the `text` block is the store. A block
+block is a file chive reads or writes; the `text` block is the store. The
+plan and the run under "Restore" are a record: what chive printed on a second
+machine, a Mac with no `brew` and nothing at `/mnt/nas`, kept in
+`tests/recorded/`. They are held to that record to the byte, and chive is
+held to it in every word that is not that machine's own. A block
 no test holds fails the suite. So what chive prints is changed here, in the
 same change as the code, and not in the code alone.
 

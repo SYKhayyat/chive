@@ -1082,6 +1082,20 @@ new block fails until something holds it. Each block is also shown to its own
 check with one thing changed, and the check must fail: a check that looks at
 nothing would otherwise pass for ever.
 
+Two of the printed blocks cannot be printed everywhere. The restore plan and
+the run are of a second machine, and they show two things that are that
+machine's and not chive's: the programs a refused recipe wants, which the
+system decides, and what a failed command said, which the command decides.
+Checked against the binary, those blocks were green on a Mac and skipped
+anywhere else, and a skipped check reads the same as a passed one. Deleting
+them would lose the only whole plan the document shows. Rewording them for
+each system would make the document say what no one machine printed. So what
+chive printed on the test's own machine is kept as a file, taken from the
+binary and never written by hand. The document is held to the file
+everywhere, since a record does not change with the reader's machine. chive
+is held to the file everywhere in its own words, and to every byte on a
+machine of the kind that made it.
+
 An example is still only an example. Where a block and the binary disagree,
 the rules written in words say which of them is wrong, and where they are
 silent the document stands.

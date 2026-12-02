@@ -1,0 +1,22 @@
+Restore plan: into /home/new, from the archive of desktop (/home/old, scanned 2026-11-28T12:00:00+00:00)
+
+Will run 3 command(s), and up to 2 more only for a file still missing by then, to restore 4 file(s):
+  1. git clone --branch main -- https://example.com/me/dotfiles.git /home/new/dotfiles
+       dotfiles/emacs/init.el
+       dotfiles/zshrc
+  2. git -C /home/new/dotfiles checkout HEAD -- emacs/init.el   (only if still missing)
+       dotfiles/emacs/init.el
+  3. git -C /home/new/dotfiles checkout HEAD -- zshrc   (only if still missing)
+       dotfiles/zshrc
+  4. ln -s -- /home/new/dotfiles/zshrc /home/new/.zshrc
+       .zshrc
+  5. sh -c 'cp /mnt/nas/thesis.pdf '\''/home/new/Documents/thesis.pdf'\'''
+       Documents/thesis.pdf
+
+Refused — cannot be done on this machine, so nothing will be run for these: 1
+  opt/bin/rg
+      install-package: needs brew, which is not on this machine
+
+Not in this plan: 2 hole(s) the archive has no recipe for (`chive holes`).
+
+1 of these files is rebuilt by a shell command written in the archive itself (the `sh -c` lines above). Saying yes to the plan does not run it: that takes --run-commands, or a yes of its own when asked.

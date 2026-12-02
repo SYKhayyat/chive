@@ -23,5 +23,11 @@ a path given to it means what it means to any command.
 A new test for a defect is run against the commit before the fix as well: a
 test that passes there pins nothing.
 
+`recorded/` holds what `chive restore` printed on the machine the spec's two
+restore blocks show, whole, with the scratch home written `/home/new`. The
+files are written by the test that reads them
+(`CHIVE_RECORD=1 cargo test chive_prints_what_each_record_holds`, on macOS)
+and are not edited by hand.
+
 Every file is listed by hand in `main.rs` (`autotests = false`), and is named
 for the one behaviour it pins.

@@ -135,7 +135,17 @@ impl Env {
     }
 
     pub fn cmd(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_chive"));
+        self.program(Path::new(env!("CARGO_BIN_EXE_chive")))
+    }
+
+    /// One of this machine's real programs, given what chive hands a command
+    /// it runs here: the same `PATH`, the same environment, the same directory.
+    pub fn tool(&self, name: &str) -> Command {
+        self.program(&self.tools.join(name))
+    }
+
+    fn program(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
         c.current_dir(&self.home).stdin(Stdio::null()).env_clear();
         let path = format!("{}:{}", self.bin.display(), self.tools.display());
         c.env("PATH", path)
