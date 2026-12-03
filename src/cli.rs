@@ -405,7 +405,12 @@ fn cmd_scan(app: &App, root: &Path, options: &ScanOptions, to: Option<PathBuf>) 
         let mut names: Vec<_> = scanned.ignored.iter().collect();
         names.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
         for (name, places) in names {
-            let shown: Vec<&str> = places.iter().take(3).map(String::as_str).collect();
+            // A directory's places are met in readdir order, which differs
+            // between machines; sort them so the line does not change with
+            // the reader. The record a machine writes must hold on another.
+            let mut shown: Vec<&str> = places.iter().map(String::as_str).collect();
+            shown.sort_unstable();
+            let shown: Vec<&str> = shown.into_iter().take(3).collect();
             println!(
                 "  {name} x{}  {}{}",
                 places.len(),
