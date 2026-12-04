@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::catalog::{Catalog, Package, Skipped};
 use crate::error::{Error, Result};
 use crate::mark::{Mark, MarkLog};
 use crate::model::{Category, DecidedBy, Decision, FileEntry, RecipeCall, Seen, State};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TomlCatalog {
     meta: TomlMeta,
@@ -31,7 +31,7 @@ struct TomlCatalog {
     marks: Vec<Mark>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TomlMeta {
     root: String,
@@ -41,31 +41,31 @@ struct TomlMeta {
     next_seq: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TomlFile {
     path: String,
     state: State,
     decided_by: DecidedBy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     recipe: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     args: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     declined: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     removable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     dead_link_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     declaration: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     category: Option<Category>,
-    #[serde(default = "default_present", skip_serializing_if = "is_true")]
+    #[serde(default = "default_present")]
     present: bool,
     #[serde(default)]
     size: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     modified: Option<String>,
 }
 
@@ -73,49 +73,7 @@ fn default_present() -> bool {
     true
 }
 
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 impl TomlFile {
-    fn from_entry(e: &FileEntry) -> Self {
-        let (recipe, args, declined) = match &e.decision {
-            Decision::BackedUp(call) => (
-                Some(call.recipe.clone()),
-                call.args.clone(),
-                BTreeMap::new(),
-            ),
-            Decision::NeedsBackup { declined } => (None, BTreeMap::new(), declined.clone()),
-            Decision::NotNeeded { .. } => (None, BTreeMap::new(), BTreeMap::new()),
-        };
-        let (removable, dead_link_to) = match &e.decision {
-            Decision::NotNeeded {
-                removable,
-                dead_link_to,
-            } => (*removable, dead_link_to.clone()),
-            _ => (false, None),
-        };
-        TomlFile {
-            path: e.path.clone(),
-            state: e.state(),
-            decided_by: e.decided_by,
-            recipe,
-            args,
-            declined,
-            removable,
-            dead_link_to,
-            declaration: e.declaration.clone(),
-            category: e.category,
-            present: e.seen.present,
-            size: e.seen.size,
-            modified: e.seen.modified.clone(),
-        }
-    }
-
     fn into_entry(self, index: usize, catalog: &Path) -> Result<FileEntry> {
         let refuse = |why: &str| {
             Err(Error::Catalog(format!(
@@ -332,20 +290,146 @@ fn earlier_model(text: &str) -> Option<String> {
     })
 }
 
+/// The catalog as text. Written here, not through a document the TOML library
+/// builds first (D9): the store stays a text file a person reads in a diff,
+/// and a write holds the text and nothing else. `meta` first and alone, every
+/// list as `[[tables]]` from the stretch reader's cut, a sub-table after all
+/// the scalar keys of its element (TOML gives every key after `[files.args]`
+/// to that table), and empty lists left out for a hand-appended `[[marks]]`.
 pub fn to_catalog_string(catalog: &Catalog) -> String {
-    let doc = TomlCatalog {
-        meta: TomlMeta {
-            root: catalog.root.clone(),
-            scanned_at: catalog.scanned_at.clone(),
-            host: catalog.host.clone(),
-            next_seq: catalog.marks().next_seq(),
-        },
-        skipped: catalog.skipped().to_vec(),
-        packages: catalog.packages().to_vec(),
-        files: catalog.files().iter().map(TomlFile::from_entry).collect(),
-        marks: catalog.marks().marks().to_vec(),
-    };
-    toml::to_string(&doc).expect("catalog must serialize")
+    let mut out = String::with_capacity(catalog.files().len() * 256 + 2048);
+    out.push_str("[meta]\n");
+    line(&mut out, "root", &catalog.root);
+    line(&mut out, "scanned_at", &catalog.scanned_at);
+    line(&mut out, "host", &catalog.host);
+    out.push_str("next_seq = ");
+    out.push_str(&catalog.marks().next_seq().to_string());
+    out.push('\n');
+
+    for s in catalog.skipped() {
+        out.push_str("\n[[skipped]]\n");
+        line(&mut out, "path", &s.path);
+        line(&mut out, "why", &s.why);
+    }
+
+    for p in catalog.packages() {
+        out.push_str("\n[[packages]]\n");
+        line(&mut out, "name", &p.name);
+        line(&mut out, "kind", &p.kind);
+        line(&mut out, "manager", &p.manager);
+    }
+
+    for e in catalog.files() {
+        out.push_str("\n[[files]]\n");
+        line(&mut out, "path", &e.path);
+        line(&mut out, "state", e.state().as_str());
+        line(&mut out, "decided_by", e.decided_by.as_str());
+        if let Some(d) = &e.declaration {
+            line(&mut out, "declaration", d);
+        }
+        if let Some(c) = e.category {
+            line(&mut out, "category", c.as_str());
+        }
+        if !e.seen.present {
+            out.push_str("present = false\n");
+        }
+        out.push_str("size = ");
+        out.push_str(&e.seen.size.to_string());
+        out.push('\n');
+        if let Some(m) = &e.seen.modified {
+            line(&mut out, "modified", m);
+        }
+        match &e.decision {
+            Decision::BackedUp(call) => {
+                line(&mut out, "recipe", &call.recipe);
+                sub_table(&mut out, "files.args", &call.args);
+            }
+            Decision::NeedsBackup { declined } => sub_table(&mut out, "files.declined", declined),
+            Decision::NotNeeded {
+                removable,
+                dead_link_to,
+            } => {
+                if *removable {
+                    out.push_str("removable = true\n");
+                }
+                if let Some(to) = dead_link_to {
+                    line(&mut out, "dead_link_to", to);
+                }
+            }
+        }
+    }
+
+    for m in catalog.marks().marks() {
+        out.push_str("\n[[marks]]\n");
+        out.push_str("seq = ");
+        out.push_str(&m.seq.to_string());
+        out.push('\n');
+        line(&mut out, "path", &m.path);
+        line(&mut out, "mark", m.mark.as_str());
+        if m.removable {
+            out.push_str("removable = true\n");
+        }
+        if let Some(r) = &m.recipe {
+            line(&mut out, "recipe", r);
+        }
+        sub_table(&mut out, "marks.args", &m.args);
+    }
+    out
+}
+
+fn line(out: &mut String, key: &str, value: &str) {
+    key_line(out, key);
+    out.push_str(" = ");
+    quoted(out, value);
+    out.push('\n');
+}
+
+fn key_line(out: &mut String, key: &str) {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        out.push_str(key);
+    } else {
+        quoted(out, key);
+    }
+}
+
+fn sub_table(out: &mut String, name: &str, rows: &BTreeMap<String, String>) {
+    if rows.is_empty() {
+        return;
+    }
+    out.push('[');
+    out.push_str(name);
+    out.push_str("]\n");
+    for (key, value) in rows {
+        key_line(out, key);
+        out.push_str(" = ");
+        quoted(out, value);
+        out.push('\n');
+    }
+}
+
+fn quoted(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7F => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Renaming over a link would leave the file it leads to as it was and a
@@ -666,5 +750,76 @@ args = { command = "echo built > '{dest}'" }
         let text = "[meta]\nroot = \"/x\"\nscanned_at = \"t\"\nhost = \"h\"\n\
                     [[marks]]\nseq = 1\npath = \"../escape\"\nmark = \"not-needed\"\n";
         assert!(from_str(text, Path::new("t.toml")).is_err());
+    }
+
+    #[test]
+    fn a_catalog_holding_every_kind_of_character_is_written_and_read_back() {
+        let mut marks = MarkLog::default();
+        marks.append(Mark::backed_up(
+            "b/א",
+            RecipeCall::new(
+                "run-command",
+                [
+                    ("command", "echo 'a\"b' > '{dest}'"),
+                    ("we ird key", "back\\slash"),
+                ],
+            ),
+        ));
+        let catalog = Catalog::new(
+            "/home/user".into(),
+            "2026-11-29T12:00:00+00:00".into(),
+            "desktop".into(),
+            vec![],
+            marks,
+        )
+        .unwrap()
+        .with_skipped(vec![Skipped {
+            path: "tab\tand\"quote".into(),
+            why: "could not be read: \u{1}\u{7f} é 中\nsecond line".into(),
+        }]);
+        let text = to_catalog_string(&catalog);
+
+        // Every value stays on its line: no raw newline inside a string, so
+        // the stretch reader never cuts one open and a diff shows whole rows.
+        let tables = text.matches("\n[[").count();
+        assert_eq!(stretches(&text, 1).count(), 1 + tables, "{text}");
+        assert!(text.contains("\"we ird key\" = "), "{text}");
+        assert!(text.contains("\\u0001"), "{text}");
+        assert!(text.contains("\\u007F"), "{text}");
+
+        let path = Path::new("t.toml");
+        assert_eq!(from_str(&text, path).unwrap(), catalog);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalog.toml");
+        write(&catalog, &file).unwrap();
+        assert_eq!(read(&file).unwrap(), catalog);
+    }
+
+    #[test]
+    fn the_written_catalog_is_laid_out_for_a_person_and_the_stretch_reader() {
+        let text = to_catalog_string(&sample_catalog());
+        assert!(text.starts_with("[meta]\nroot = "), "{text}");
+        let tables = text.matches("\n[[").count();
+        assert_eq!(stretches(&text, 1).count(), 1 + tables, "{text}");
+        // One list per section, in the order the schema names them, and a
+        // sub-table after the scalar keys of its element.
+        let tables: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("[["))
+            .map(|l| l.trim_start_matches("[").split(']').next().unwrap())
+            .collect();
+        assert_eq!(tables, vec!["files", "files", "marks", "marks"], "{text}");
+        for element in text.split("\n[[files]]\n").skip(1) {
+            let element = element.split("\n[[marks]]").next().unwrap();
+            if let Some(at) = element.find("\n[files.") {
+                assert!(element[..at].contains("size = "), "{element}");
+                assert!(!element[at..].contains("size = "), "{element}");
+            }
+        }
+        for element in text.split("\n[[marks]]\n").skip(1) {
+            if let Some(at) = element.find("\n[marks.") {
+                assert!(element[..at].contains("seq = "), "{element}");
+            }
+        }
     }
 }
